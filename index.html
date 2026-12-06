@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ギターコード＆リズム練習スタジオ</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">♪</div>
+          <div>
+            <h1 class="brand-title">ギター練習スタジオ</h1>
+            <p class="brand-sub">コード判定・リズム採点・ローカル agy コーチ</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span id="health-pill" class="status-pill status-pill--muted" title="バックエンド接続状態">
+            確認中...
+          </span>
+          <button type="button" id="open-tuner-modal-btn" class="btn btn-secondary">
+            <span class="btn-icon" aria-hidden="true">🎸</span>
+            <span>チューナー</span>
+          </button>
+          <button
+            type="button"
+            id="metronome-toggle-btn"
+            class="btn btn-toggle"
+            aria-pressed="false"
+          >
+            <span class="btn-icon" aria-hidden="true">⏱</span>
+            <span id="metronome-toggle-label">メトロノーム: OFF</span>
+          </button>
+          <button type="button" id="open-audio-modal-btn" class="btn btn-secondary">
+            <span id="audio-status-dot" class="status-dot" aria-hidden="true"></span>
+            <span>オーディオ設定</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- System / Safety Warning Banners -->
+      <div id="https-warning-banner" class="alert-banner alert-banner--danger" role="alert" hidden>
+        <div class="alert-banner__body">
+          <strong>マイク入力を利用できません（HTTPS 接続が必要です）</strong>
+          <p id="https-warning-text">
+            iPad や別端末から HTTP で開いている場合、ブラウザの仕様でマイクへのアクセスが制限されます。
+            PC 側で <code>./scripts/gen_cert.sh</code> を実行し、HTTPS（例: <code>https://&lt;PCのIP&gt;:8443</code>）で開いてください。
+          </p>
+        </div>
+      </div>
+
+      <div id="mic-metronome-warning" class="alert-banner alert-banner--warn" role="alert" hidden>
+        <div class="alert-banner__body">
+          <strong>マイク入力でメトロノーム音が ON です</strong>
+          <p>
+            スピーカーから出るクリック音をマイクが拾うと誤判定の原因になります。
+            <strong>ヘッドホンまたはイヤホンの着用</strong>をおすすめします（音なしでも画面のビート発光でテンポを確認できます）。
+          </p>
+        </div>
+        <button type="button" id="disable-metronome-from-warn-btn" class="btn btn-sm btn-ghost">
+          音をOFFに戻す
+        </button>
+      </div>
+
+      <div id="app-notice-banner" class="alert-banner alert-banner--info" role="status" hidden>
+        <div class="alert-banner__body">
+          <p id="app-notice-text"></p>
+        </div>
+        <button type="button" id="dismiss-notice-btn" class="btn btn-sm btn-ghost" aria-label="閉じる">
+          ✕
+        </button>
+      </div>
+
+      <!-- Top Control Bar -->
+      <section class="panel control-bar" aria-label="練習設定">
+        <div class="practice-mode-bar" role="tablist" aria-label="練習モード">
+          <button
+            type="button"
+            class="practice-mode-tab is-active"
+            data-practice-mode="chord"
+            role="tab"
+            aria-selected="true"
+          >
+            コード練習
+          </button>
+          <button
+            type="button"
+            class="practice-mode-tab"
+            data-practice-mode="stroke"
+            role="tab"
+            aria-selected="false"
+          >
+            ストローク集中
+          </button>
+          <button
+            type="button"
+            class="practice-mode-tab"
+            data-practice-mode="chromatic"
+            role="tab"
+            aria-selected="false"
+          >
+            クロマチック練習
+          </button>
+        </div>
+
+        <div class="control-grid">
+          <div class="control-group control-group--wide" id="chord-progression-group">
+            <label class="control-label" for="progression-select">コード進行</label>
+            <div class="inline-row">
+              <select id="progression-select" class="input-select"></select>
+              <button
+                type="button"
+                id="toggle-editor-btn"
+                class="btn btn-secondary"
+                aria-expanded="false"
+                aria-controls="custom-progression-editor"
+              >
+                進行を編集
+              </button>
+            </div>
+          </div>
+
+          <div class="control-group control-group--wide" id="stroke-bars-group" hidden>
+            <label class="control-label" for="stroke-bars-select">ストローク小節数</label>
+            <select id="stroke-bars-select" class="input-select">
+              <option value="4" selected>4小節（リズム基礎）</option>
+              <option value="8">8小節（持久力）</option>
+            </select>
+          </div>
+
+          <div class="control-group control-group--wide" id="chromatic-pattern-group" hidden>
+            <label class="control-label" for="chromatic-pattern-select">クロマチックメニュー</label>
+            <div class="inline-row">
+              <select id="chromatic-pattern-select" class="input-select"></select>
+              <select id="chromatic-fret-select" class="input-select input-select--compact" aria-label="開始フレット">
+                <option value="1" selected>1F〜4F</option>
+                <option value="2">2F〜5F</option>
+                <option value="3">3F〜6F</option>
+                <option value="5">5F〜8F</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="bpm-slider">
+              テンポ（BPM）: <strong id="bpm-value-label">72</strong>
+            </label>
+            <div class="bpm-controls">
+              <button type="button" id="bpm-dec-btn" class="btn btn-icon-only" aria-label="BPMを5下げる">
+                −5
+              </button>
+              <input
+                type="range"
+                id="bpm-slider"
+                class="input-range"
+                min="40"
+                max="160"
+                step="1"
+                value="72"
+              />
+              <button type="button" id="bpm-inc-btn" class="btn btn-icon-only" aria-label="BPMを5上げる">
+                +5
+              </button>
+              <input
+                type="number"
+                id="bpm-number"
+                class="input-number"
+                min="40"
+                max="160"
+                step="1"
+                value="72"
+                aria-label="BPM数値入力"
+              />
+            </div>
+          </div>
+
+          <div class="control-group control-group--wide" id="pattern-select-group">
+            <label class="control-label" for="pattern-select">ストロークパターン</label>
+            <select id="pattern-select" class="input-select"></select>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="loop-select">周回数</label>
+            <select id="loop-select" class="input-select">
+              <option value="1">1周</option>
+              <option value="2">2周</option>
+              <option value="infinite">無限ループ</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="difficulty-select">判定の厳しさ</label>
+            <select id="difficulty-select" class="input-select">
+              <option value="easy">やさしめ（初心者向け）</option>
+              <option value="normal" selected>ふつう</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Inline Custom Chord Progression Builder -->
+        <div id="custom-progression-editor" class="custom-editor" hidden>
+          <div class="custom-editor__header">
+            <div class="custom-editor__name-wrap">
+              <label class="control-label" for="custom-progression-name">カスタム進行名</label>
+              <input
+                type="text"
+                id="custom-progression-name"
+                class="input-text"
+                maxlength="40"
+                placeholder="例: Em ↔ F 集中練習"
+              />
+            </div>
+            <div class="custom-editor__actions">
+              <button type="button" id="custom-clear-btn" class="btn btn-sm btn-ghost">
+                すべてクリア
+              </button>
+              <button type="button" id="custom-apply-btn" class="btn btn-sm btn-primary">
+                この進行を使う
+              </button>
+            </div>
+          </div>
+
+          <div class="custom-sequence-wrap">
+            <span class="control-label">現在の並び（タップで削除 / 矢印で並び替え）</span>
+            <div id="custom-sequence-list" class="chord-chip-list" aria-live="polite"></div>
+          </div>
+
+          <div class="chord-palette-wrap">
+            <span class="control-label">16コードパレット（タップして追加）</span>
+            <div id="chord-palette" class="chord-palette"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Real-Time Rhythm-Game Stage -->
+      <main class="panel stage-panel" aria-label="演奏ステージ">
+        <div class="stage-top-bar">
+          <div class="beat-strip" aria-label="拍インジケーター">
+            <span class="beat-strip__label">BEAT</span>
+            <div class="beat-dots" id="beat-dots">
+              <span class="beat-dot" data-beat="0">1</span>
+              <span class="beat-dot" data-beat="1">2</span>
+              <span class="beat-dot" data-beat="2">3</span>
+              <span class="beat-dot" data-beat="3">4</span>
+            </div>
+            <span id="bar-progress-label" class="bar-progress-label">待機中</span>
+          </div>
+
+          <div class="meter-box" aria-label="マイク音量">
+            <span class="meter-box__label">マイク音量</span>
+            <div class="level-meter">
+              <div id="stage-level-fill" class="level-meter__fill"></div>
+              <div id="stage-gate-marker" class="level-meter__gate" title="ノイズゲートしきい値"></div>
+            </div>
+            <span id="stage-level-db" class="level-db-readout">OFF</span>
+            <button type="button" id="stage-mic-test-btn" class="btn btn-sm btn-ghost">
+              マイク確認
+            </button>
+            <span id="input-mode-badge" class="mode-badge">マイク入力</span>
+          </div>
+        </div>
+
+        <div class="stage-main">
+          <!-- Count-In Overlay -->
+          <div id="countin-overlay" class="countin-overlay" hidden aria-live="assertive">
+            <div class="countin-card">
+              <p class="countin-label">カウントイン（準備してください）</p>
+              <div id="countin-number" class="countin-number">4</div>
+              <p id="countin-first-chord" class="countin-chord">最初のコード: C</p>
+            </div>
+          </div>
+
+          <!-- Current Chord + SVG Diagram -->
+          <div class="chord-stage-grid">
+            <div class="current-chord-card" id="current-chord-card">
+              <div class="chord-card__meta">
+                <span class="chord-card__tag">いま弾くコード</span>
+                <span id="current-chord-bar-badge" class="chord-card__bar">1小節目</span>
+              </div>
+              <div class="current-chord-body">
+                <div class="current-chord-name-col">
+                  <div id="current-chord-name" class="current-chord-name">C</div>
+                  <p id="current-chord-hint" class="current-chord-hint">
+                    1拍目に合わせてジャランと弾きましょう
+                  </p>
+                </div>
+                <div
+                  id="current-chord-diagram"
+                  class="fret-diagram-box"
+                  aria-label="現在のコードの押さえ方図"
+                ></div>
+              </div>
+            </div>
+
+            <div class="upcoming-chords-col">
+              <div class="preview-chord-card preview-chord-card--next">
+                <span class="chord-card__tag">つぎのコード</span>
+                <div id="next-chord-name" class="preview-chord-name">G</div>
+                <div id="next-chord-diagram" class="fret-diagram-mini" aria-hidden="true"></div>
+              </div>
+              <div class="preview-chord-card preview-chord-card--after">
+                <span class="chord-card__tag">そのつぎ</span>
+                <div id="after-next-chord-name" class="preview-chord-name preview-chord-name--sm">
+                  Am
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Progression Overview Strip -->
+          <div class="progression-strip-wrap" aria-label="進行の全体マップ">
+            <div id="progression-strip" class="progression-strip"></div>
+          </div>
+
+          <!-- 8-Slot Strumming Timeline -->
+          <div class="timeline-card" aria-label="ストロークタイムライン">
+            <div class="timeline-header">
+              <span id="timeline-pattern-name" class="timeline-pattern-name"></span>
+              <span id="timeline-bpm-badge" class="timeline-bpm-badge">72 BPM</span>
+            </div>
+            <div class="timeline-track">
+              <div id="timeline-playhead" class="timeline-playhead" aria-hidden="true"></div>
+              <div id="timeline-slots" class="timeline-slots"></div>
+            </div>
+          </div>
+
+          <!-- Instant Live Feedback Banner -->
+          <div
+            id="live-feedback-banner"
+            class="live-feedback live-feedback--idle"
+            aria-live="polite"
+          >
+            <span id="live-feedback-badge" class="feedback-pill">待機中</span>
+            <span id="live-feedback-text" class="feedback-text">
+              「演奏スタート」を押すと4拍カウント後に判定が始まります。
+            </span>
+          </div>
+
+          <!-- Primary Action Controls -->
+          <div class="stage-controls">
+            <button type="button" id="start-stop-btn" class="btn btn-cta btn-start">
+              演奏スタート
+            </button>
+            <p class="stage-tip">
+              スペースキーでも開始・停止できます（初回開始時にマイク権限の許可ダイアログが表示されます）
+            </p>
+          </div>
+        </div>
+      </main>
+
+      <!-- Post-Session Karaoke Scorecard & Local agy Coach Panel -->
+      <section id="scorecard-section" class="scorecard-layout" hidden aria-label="練習スコアとコーチ">
+        <div class="panel scorecard-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">演奏スコアカード</h2>
+              <p id="scorecard-subtitle" class="panel-subtitle"></p>
+            </div>
+            <span id="scorecard-rank" class="rank-badge">A</span>
+          </div>
+
+          <div class="score-hero">
+            <div class="score-ring" id="score-ring">
+              <div class="score-ring__inner">
+                <span id="score-overall-value" class="score-ring__value">0</span>
+                <span class="score-ring__unit">/ 100点</span>
+              </div>
+            </div>
+
+            <div class="score-bars">
+              <div class="score-bar-row">
+                <div class="score-bar-row__head">
+                  <span>リズム正確度</span>
+                  <strong id="score-rhythm-value">0%</strong>
+                </div>
+                <div class="progress-bar">
+                  <div id="score-rhythm-bar" class="progress-bar__fill progress-bar__fill--rhythm"></div>
+                </div>
+              </div>
+              <div class="score-bar-row">
+                <div class="score-bar-row__head">
+                  <span>コード一致度</span>
+                  <strong id="score-chord-value">0%</strong>
+                </div>
+                <div class="progress-bar">
+                  <div id="score-chord-bar" class="progress-bar__fill progress-bar__fill--chord"></div>
+                </div>
+              </div>
+              <div class="metric-chips">
+                <div class="metric-chip">
+                  <span class="metric-chip__label">平均タイミング</span>
+                  <strong id="metric-avg-offset">±0ms</strong>
+                </div>
+                <div class="metric-chip">
+                  <span class="metric-chip__label">ヒット / ミス</span>
+                  <strong id="metric-hit-miss">0 / 0</strong>
+                </div>
+                <div class="metric-chip">
+                  <span class="metric-chip__label">余分なストローク</span>
+                  <strong id="metric-extra-strums">0回</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="heatmap-section">
+            <h3 class="section-label">小節ごとの判定ヒートマップ（○ 80点以上 / △ 50〜79点 / × 49点以下）</h3>
+            <div id="bar-heatmap" class="bar-heatmap"></div>
+          </div>
+
+          <div class="scorecard-actions">
+            <button type="button" id="replay-btn" class="btn btn-primary">
+              もう一度弾く
+            </button>
+            <button type="button" id="drill-weakest-btn" class="btn btn-accent" hidden>
+              苦手区間だけループ練習
+            </button>
+          </div>
+        </div>
+
+        <div class="panel coach-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">アドバイス &amp; ローカル agy コーチ</h2>
+              <p class="panel-subtitle">即時ルールコーチ + あなたの端末の agy による個別指導</p>
+            </div>
+          </div>
+
+          <!-- Instant Built-in Coach -->
+          <div class="coach-box">
+            <h3 class="section-label">即時アドバイス（内蔵コーチ）</h3>
+            <ul id="builtin-coach-list" class="builtin-advice-list"></ul>
+          </div>
+
+          <!-- Local agy Coach -->
+          <div class="coach-box coach-box--agy" id="agy-coach-box">
+            <div class="agy-header">
+              <h3 class="section-label">ローカル agy コーチ</h3>
+              <label class="checkbox-label">
+                <input type="checkbox" id="agy-auto-toggle" checked />
+                <span>終了時に自動取得</span>
+              </label>
+            </div>
+
+            <div class="agy-actions-row">
+              <button type="button" id="ask-agy-btn" class="btn btn-secondary">
+                agy にアドバイスをもらう
+              </button>
+              <span id="agy-status-text" class="agy-status-text"></span>
+            </div>
+
+            <div id="agy-loading" class="agy-loading" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <span>ローカル agy が演奏データと最近の履歴を分析中...</span>
+            </div>
+
+            <div id="agy-error-box" class="agy-notice" hidden></div>
+
+            <div id="agy-thread" class="agy-thread" aria-live="polite"></div>
+
+            <form id="agy-followup-form" class="agy-followup-form">
+              <label class="control-label" for="agy-question-input">追加で質問する</label>
+              <div class="quick-questions" id="quick-questions">
+                <button type="button" class="chip-btn" data-question="コードチェンジを間に合わせるコツを教えてください">
+                  コードチェンジのコツ
+                </button>
+                <button type="button" class="chip-btn" data-question="Fなどのセーハコードがビビらない押さえ方は？">
+                  Fコードの押さえ方
+                </button>
+                <button type="button" class="chip-btn" data-question="次におすすめの練習メニューとBPMは？">
+                  次の練習メニュー
+                </button>
+              </div>
+              <div class="inline-row">
+                <input
+                  type="text"
+                  id="agy-question-input"
+                  class="input-text"
+                  maxlength="300"
+                  placeholder="例: EmからFにスムーズに移るコツは？"
+                />
+                <button type="submit" id="agy-question-submit" class="btn btn-primary">
+                  質問する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- Recent Practice History -->
+      <section class="panel history-panel" aria-label="最近の練習履歴">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">最近の練習履歴</h2>
+            <p id="history-source-note" class="panel-subtitle">ローカル保存と同期中</p>
+          </div>
+          <button type="button" id="refresh-history-btn" class="btn btn-sm btn-ghost">
+            更新
+          </button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </section>
+    </div>
+
+    <!-- Audio & Latency Settings Modal -->
+    <div
+      id="audio-modal-backdrop"
+      class="modal-backdrop"
+      hidden
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="audio-modal-title"
+    >
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="audio-modal-title" class="panel-title">オーディオ・レイテンシー設定</h2>
+          <button type="button" id="close-audio-modal-btn" class="btn btn-sm btn-ghost" aria-label="閉じる">
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <div class="setting-block">
+            <span class="control-label">入力モード</span>
+            <div class="segmented-control" role="radiogroup" aria-label="入力モード">
+              <button
+                type="button"
+                class="segmented-btn is-active"
+                data-input-mode="mic"
+                aria-checked="true"
+                role="radio"
+              >
+                マイク入力（アコギ / 内蔵マイク）
+              </button>
+              <button
+                type="button"
+                class="segmented-btn"
+                data-input-mode="interface"
+                aria-checked="false"
+                role="radio"
+              >
+                オーディオインターフェース（ライン入力）
+              </button>
+            </div>
+            <p id="input-mode-desc" class="helper-text">
+              マイク入力ではスピーカーからのクリック音回り込みを防ぐため、メトロノーム音は自動でOFFになります。
+            </p>
+          </div>
+
+          <div class="setting-block">
+            <label class="control-label" for="audio-device-select">入力デバイス</label>
+            <div class="inline-row">
+              <select id="audio-device-select" class="input-select">
+                <option value="">既定の入力デバイス</option>
+              </select>
+              <button type="button" id="refresh-devices-btn" class="btn btn-sm btn-secondary">
+                再検出
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-block" id="channel-setting-block">
+            <span class="control-label">入力チャンネル（オーディオインターフェース向け）</span>
+            <div class="segmented-control" role="radiogroup" aria-label="入力チャンネル">
+              <button type="button" class="segmented-btn" data-channel-mode="ch1" role="radio">
+                Ch 1
+              </button>
+              <button type="button" class="segmented-btn" data-channel-mode="ch2" role="radio">
+                Ch 2
+              </button>
+              <button
+                type="button"
+                class="segmented-btn is-active"
+                data-channel-mode="mix"
+                role="radio"
+              >
+                ミックス
+              </button>
+            </div>
+            <p id="channel-mode-hint" class="helper-text">
+              USB インターフェースの1番端子にギターを挿している場合は「Ch 1」を選ぶとノイズが減ります。
+            </p>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row-between">
+              <label class="control-label" for="gain-slider">入力ゲイン（マイク音量ブースト）</label>
+              <strong id="gain-value-label">2.0x</strong>
+            </div>
+            <input
+              type="range"
+              id="gain-slider"
+              class="input-range"
+              min="0.2"
+              max="8.0"
+              step="0.1"
+              value="2.0"
+            />
+
+            <div class="setting-row-between" style="margin-top: 12px">
+              <label class="control-label" for="noise-gate-slider">ノイズゲート（反応しきい値）</label>
+              <strong id="noise-gate-value-label">0.010 (-40 dB)</strong>
+            </div>
+            <input
+              type="range"
+              id="noise-gate-slider"
+              class="input-range"
+              min="0.002"
+              max="0.100"
+              step="0.002"
+              value="0.010"
+            />
+
+            <div class="modal-meter-row">
+              <div class="level-meter level-meter--lg">
+                <div id="modal-level-fill" class="level-meter__fill"></div>
+                <div id="modal-gate-marker" class="level-meter__gate"></div>
+              </div>
+              <span id="modal-level-db" class="level-db-readout">OFF</span>
+              <button type="button" id="test-input-btn" class="btn btn-sm btn-secondary">
+                入力テスト開始
+              </button>
+            </div>
+            <p id="audio-diag-text" class="helper-text audio-diag-text">
+              マイク待機中（「入力テスト開始」を押すとリアルタイム音量と使用デバイスを確認できます）
+            </p>
+            <p class="helper-text">
+              ギターを軽く弾いたときに緑のバーが白い縦線（ノイズゲート）を超えるように、入力ゲインを上げてください。
+            </p>
+          </div>
+
+          <div class="setting-block setting-block--latency">
+            <h3 class="section-label">レイテンシー補正（音ズレ調整）</h3>
+            <div class="latency-readout-grid">
+              <div class="latency-stat">
+                <span class="latency-stat__label">ハードウェア自動検出</span>
+                <strong id="hw-latency-value">-- ms</strong>
+              </div>
+              <div class="latency-stat">
+                <span class="latency-stat__label">ループバック計測値</span>
+                <strong id="calibrated-latency-value">未計測</strong>
+              </div>
+              <div class="latency-stat">
+                <span class="latency-stat__label">合計補正値</span>
+                <strong id="effective-latency-value">0 ms</strong>
+              </div>
+            </div>
+
+            <div class="inline-row" style="margin-top: 10px">
+              <button type="button" id="run-calibration-btn" class="btn btn-secondary">
+                自動ループバック計測
+              </button>
+              <button type="button" id="reset-calibration-btn" class="btn btn-sm btn-ghost">
+                計測値をリセット
+              </button>
+            </div>
+            <p id="calibration-status" class="helper-text">
+              スピーカーとマイクを近づけて（またはループバック接続して）計測すると、端末固有の遅延を自動測定できます。
+            </p>
+
+            <div class="setting-row-between" style="margin-top: 12px">
+              <label class="control-label" for="manual-offset-slider">
+                手動オフセット微調整（デバイスごとに保存）
+              </label>
+              <strong id="manual-offset-value">0 ms</strong>
+            </div>
+            <input
+              type="range"
+              id="manual-offset-slider"
+              class="input-range"
+              min="-150"
+              max="150"
+              step="1"
+              value="0"
+            />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="save-close-audio-modal-btn" class="btn btn-primary">
+            設定を閉じる
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Guitar Tuner Modal -->
+    <div id="tuner-modal-backdrop" class="modal-backdrop" hidden>
+      <div
+        class="modal-card tuner-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tuner-modal-title"
+      >
+        <div class="modal-header">
+          <div>
+            <h2 id="tuner-modal-title" class="panel-title">ギターチューナー</h2>
+            <p class="tuner-modal-sub">1本ずつ弦を弾いて、針が中央（緑）になるようペグを調整しましょう</p>
+          </div>
+          <button type="button" id="close-tuner-modal-btn" class="btn btn-sm btn-ghost" aria-label="閉じる">
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body tuner-body">
+          <div class="tuner-toolbar">
+            <div class="tuner-toolbar-group">
+              <label class="control-label" for="tuner-preset-select">チューニング</label>
+              <select id="tuner-preset-select" class="input-select"></select>
+            </div>
+            <div class="tuner-toolbar-group tuner-toolbar-group--narrow">
+              <label class="control-label" for="tuner-a4-select">基準ピッチ</label>
+              <select id="tuner-a4-select" class="input-select">
+                <option value="440" selected>A4 = 440 Hz</option>
+                <option value="442">A4 = 442 Hz</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Tuner Display & Needle Gauge -->
+          <div id="tuner-display-card" class="tuner-display-card" data-status="idle">
+            <div class="tuner-target-row">
+              <span id="tuner-target-badge" class="status-pill status-pill--muted">自動判定モード</span>
+              <span id="tuner-freq-readout" class="tuner-freq">--.- Hz</span>
+            </div>
+
+            <div class="tuner-note-row">
+              <span id="tuner-note-name" class="tuner-note-name">--</span>
+              <span id="tuner-cents-readout" class="tuner-cents-readout">0 cent</span>
+            </div>
+
+            <div class="tuner-gauge" aria-label="チューニングゲージ">
+              <div class="tuner-gauge-track">
+                <div class="tuner-gauge-zone" aria-hidden="true"></div>
+                <div class="tuner-gauge-center" aria-hidden="true"></div>
+                <div id="tuner-gauge-needle" class="tuner-gauge-needle" style="left: 50%"></div>
+              </div>
+              <div class="tuner-gauge-labels">
+                <span>−50（低い）</span>
+                <span>0（OK）</span>
+                <span>+50（高い）</span>
+              </div>
+            </div>
+
+            <p id="tuner-guidance-text" class="tuner-guidance">
+              弦を1本ずつ鳴らしてください（マイク / オーディオインターフェース設定がそのまま使えます）
+            </p>
+          </div>
+
+          <!-- 6-String Selector & Reference Tone -->
+          <div class="tuner-strings-section">
+            <div class="setting-row-between">
+              <span class="control-label">弦ガイド（タップでその弦にロック / ✓はチューニング済）</span>
+              <button type="button" id="tuner-auto-btn" class="btn btn-sm btn-secondary is-active">
+                自動判定
+              </button>
+            </div>
+            <div id="tuner-string-grid" class="tuner-string-grid" role="group" aria-label="ギター各弦の選択"></div>
+            <div class="tuner-ref-row">
+              <button type="button" id="tuner-play-ref-btn" class="btn btn-sm btn-secondary">
+                🔊 基準音を鳴らす
+              </button>
+              <button type="button" id="tuner-reset-checks-btn" class="btn btn-sm btn-ghost">
+                ✓ をリセット
+              </button>
+              <button type="button" id="tuner-open-audio-btn" class="btn btn-sm btn-ghost">
+                オーディオ設定を開く
+              </button>
+            </div>
+          </div>
+
+          <!-- Input level meter inside tuner -->
+          <div class="tuner-meter-wrap">
+            <div class="tuner-meter-row">
+              <span class="meter-box__label">マイク音量</span>
+              <div class="level-meter level-meter--lg">
+                <div id="tuner-level-fill" class="level-meter__fill"></div>
+              </div>
+              <span id="tuner-level-db" class="level-db-readout">OFF</span>
+              <button type="button" id="tuner-listen-toggle-btn" class="btn btn-sm btn-secondary">
+                計測を停止
+              </button>
+            </div>
+            <p id="tuner-diag-text" class="helper-text audio-diag-text">
+              マイク入力を待機しています...
+            </p>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="done-tuner-modal-btn" class="btn btn-primary">
+            チューニング完了（練習へ戻る）
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
