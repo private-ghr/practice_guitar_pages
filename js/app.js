@@ -2521,16 +2521,22 @@ function initApp() {
       dom.healthPill.className = "status-pill status-pill--muted";
       dom.healthPill.textContent = "静的Web版（ブラウザ保存）";
       if (dom.agyCoachBox) {
-        dom.agyStatusText.textContent = "サーバー未接続のため内蔵コーチのみで動作します";
+        dom.agyCoachBox.hidden = true;
       }
       return;
     }
     if (health.agyEnabled && health.agyAvailable) {
       dom.healthPill.className = "status-pill status-pill--ok";
-      dom.healthPill.textContent = "ローカル agy 利用可";
+      dom.healthPill.textContent = "ローカル保存 + agy";
+      if (dom.agyCoachBox) {
+        dom.agyCoachBox.hidden = false;
+      }
     } else {
-      dom.healthPill.className = "status-pill status-pill--warn";
-      dom.healthPill.textContent = "内蔵コーチモード";
+      dom.healthPill.className = "status-pill status-pill--ok";
+      dom.healthPill.textContent = "ローカル保存 ON";
+      if (dom.agyCoachBox) {
+        dom.agyCoachBox.hidden = !health.agyEnabled;
+      }
     }
   }
 
