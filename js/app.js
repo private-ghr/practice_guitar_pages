@@ -1725,32 +1725,31 @@ function initApp() {
       chroma: run.practiceMode === "chord" ? strum.chroma : undefined,
     });
 
-    let timingLabel = "休符ストローク";
-    if (bestMatch) {
-      const grade = gradeTiming(bestMatch.offsetMs, bestMatch.windows);
-      run.liveClaimedSlots.set(bestMatch.key, grade);
-      if (bestMatch.target.barIndex === run.currentBarIndex) {
-        setTimelineSlotBadge(bestMatch.target.slotInBar, grade);
-      }
-      const roundedOffset = Math.round(bestMatch.offsetMs);
-      if (grade === "PERFECT") {
-        timingLabel = "PERFECT";
-      } else if (grade === "GOOD") {
-        timingLabel = `GOOD (${roundedOffset >= 0 ? "+" : ""}${roundedOffset}ms)`;
-      } else if (grade === "EARLY") {
-        timingLabel = `早め (${roundedOffset}ms)`;
-      } else {
-        timingLabel = `遅れ (+${roundedOffset}ms)`;
-      }
+    if (!bestMatch) {
+      // Ignore rest-slot / acoustic sustain detections in live feedback so beginners aren't distracted
+      return;
+    }
+
+    const grade = gradeTiming(bestMatch.offsetMs, bestMatch.windows);
+    run.liveClaimedSlots.set(bestMatch.key, grade);
+    if (bestMatch.target.barIndex === run.currentBarIndex) {
+      setTimelineSlotBadge(bestMatch.target.slotInBar, grade);
+    }
+    const roundedOffset = Math.round(bestMatch.offsetMs);
+    let timingLabel;
+    if (grade === "PERFECT") {
+      timingLabel = "PERFECT";
+    } else if (grade === "GOOD") {
+      timingLabel = `GOOD (${roundedOffset >= 0 ? "+" : ""}${roundedOffset}ms)`;
+    } else if (grade === "EARLY") {
+      timingLabel = `早め (${roundedOffset}ms)`;
+    } else {
+      timingLabel = `遅れ (+${roundedOffset}ms)`;
     }
 
     if (run.practiceMode === "stroke") {
-      if (bestMatch) {
-        const variant = timingLabel === "PERFECT" || timingLabel.startsWith("GOOD") ? "ok" : "close";
-        setLiveFeedback(variant, timingLabel, "ナイスストローク！この調子でリズムをキープしましょう");
-      } else {
-        setLiveFeedback("wrong", timingLabel, "休符のタイミングです（空振りで通過しましょう）");
-      }
+      const variant = timingLabel === "PERFECT" || timingLabel.startsWith("GOOD") ? "ok" : "close";
+      setLiveFeedback(variant, timingLabel, "ナイスストローク！この調子でリズムをキープしましょう");
       return;
     }
 

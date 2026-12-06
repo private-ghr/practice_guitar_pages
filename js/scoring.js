@@ -166,7 +166,7 @@ function computeBarSummaries(slotResults, extraStrums) {
       totalSlots > 0
         ? slots.reduce((sum, s) => sum + s.timingScore, 0) / totalSlots
         : 0;
-    const rhythmAccuracy = Math.max(0, Math.round(rawRhythm - Math.min(25, extraStrumCount * 4)));
+    const rhythmAccuracy = Math.max(0, Math.round(rawRhythm));
     const chordAccuracy =
       totalSlots > 0
         ? Math.round(slots.reduce((sum, s) => sum + s.chordScore, 0) / totalSlots)
@@ -418,9 +418,9 @@ export function evaluateSession(
     totalTargets > 0
       ? slotResults.reduce((sum, s) => sum + s.timingScore, 0) / totalTargets
       : 0;
-  const extraPenalty = Math.min(25, extraStrums.length * 4);
-  const rhythmScore =
-    totalTargets > 0 ? Math.max(0, Math.round(baseRhythm - extraPenalty)) : 0;
+  // Acoustic guitar sustain/ring-out often triggers extra onsets on rest slots;
+  // do not penalize beginners for rest-slot strums.
+  const rhythmScore = totalTargets > 0 ? Math.max(0, Math.round(baseRhythm)) : 0;
 
   let chordScore = null;
   let overallScore = rhythmScore;
@@ -521,14 +521,6 @@ export function generateBuiltInCoach(scorecard, { mode = "chord" } = {}) {
         `全体的に少し走り気味（平均 ${scorecard.avgOffsetMs}ms）です。メトロノームや拍のガイドをよく聴きながら落ち着いて振り下ろしましょう。`
       );
     }
-  }
-
-  if (Array.isArray(scorecard.extraStrums) && scorecard.extraStrums.length > 0) {
-    tips.push(
-      safeMode === "chromatic"
-        ? `休符や拍の間で余分な音が${scorecard.extraStrums.length}回鳴りました。別の弦に触れてしまわないよう右手のピッキングを小さく保ちましょう。`
-        : `休符のタイミングで余分なストロークが${scorecard.extraStrums.length}回ありました。右手の振りは止めずに、鳴らさない拍では弦から少し浮かせて空振りするのがコツです。`
-    );
   }
 
   if (safeMode === "chord" && scorecard.weakestTransition) {
