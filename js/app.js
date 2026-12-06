@@ -568,7 +568,7 @@ function initApp() {
     bpm: initialPreset.defaultBpm,
     patternId: STRUM_PATTERNS[2].id, // 8ビート定番A default
     loops: "1", // "1" | "2" | "infinite"
-    difficulty: "normal", // "easy" | "normal"
+    difficulty: "easy", // "easy" | "normal"
 
     // Custom editor draft
     draftName: initialPreset.name,

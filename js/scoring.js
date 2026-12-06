@@ -30,11 +30,11 @@ const BARRE_CHORD_TIPS = {
  * Compute clamped timing windows so adjacent 8th-note slots at high BPM never steal hits.
  * @param {number} prevGapMs
  * @param {number} nextGapMs
- * @param {"easy"|"normal"} [difficulty="normal"]
+ * @param {"easy"|"normal"} [difficulty="easy"]
  * @returns {{perfectMs: number, goodMs: number, offMs: number, maxMs: number}}
  */
-export function computeTimingWindows(prevGapMs, nextGapMs, difficulty = "normal") {
-  const base = BASE_WINDOWS[difficulty] ?? BASE_WINDOWS.normal;
+export function computeTimingWindows(prevGapMs, nextGapMs, difficulty = "easy") {
+  const base = BASE_WINDOWS[difficulty] ?? BASE_WINDOWS.easy;
   const validPrev = Number.isFinite(prevGapMs) && prevGapMs >= 0 ? prevGapMs : Infinity;
   const validNext = Number.isFinite(nextGapMs) && nextGapMs >= 0 ? nextGapMs : Infinity;
   const minGapMs = Math.min(validPrev, validNext);
@@ -284,12 +284,12 @@ function computeWeakestTransition(bars) {
  * Evaluate detected strums against target slots using greedy nearest-unclaimed matching.
  * @param {Array} targets
  * @param {Array} detectedStrums
- * @param {"easy"|"normal"} [difficulty="normal"]
+ * @param {"easy"|"normal"} [difficulty="easy"]
  */
 export function evaluateSession(
   targets = [],
   detectedStrums = [],
-  difficulty = "normal",
+  difficulty = "easy",
   { mode = "chord" } = {}
 ) {
   const safeMode = mode === "stroke" || mode === "chromatic" ? mode : "chord";
