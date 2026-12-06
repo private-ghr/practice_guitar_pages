@@ -292,7 +292,8 @@ export function evaluateSession(
   difficulty = "easy",
   { mode = "chord" } = {}
 ) {
-  const safeMode = mode === "stroke" || mode === "chromatic" ? mode : "chord";
+  const safeMode =
+    mode === "stroke" || mode === "chromatic" || mode === "tab" ? mode : "chord";
   const safeTargets = Array.isArray(targets) ? targets : [];
   const safeStrums = Array.isArray(detectedStrums) ? detectedStrums : [];
 
@@ -365,7 +366,7 @@ export function evaluateSession(
     const chordStatus =
       safeMode === "stroke"
         ? "OK"
-        : safeMode === "chromatic"
+        : safeMode === "chromatic" || safeMode === "tab"
           ? strum.chordStatus === "OK" || strum.chordStatus === "CLOSE" || strum.chordStatus === "WRONG"
             ? strum.chordStatus
             : "WRONG"
@@ -503,13 +504,13 @@ export function generateBuiltInCoach(scorecard, { mode = "chord" } = {}) {
         tips.push("右手のストロークタイミングが安定しています！空振りのときも同じ速さで腕を振り続けるのがポイントです。");
       }
     }
-  } else if (safeMode === "chromatic") {
+  } else if (safeMode === "chromatic" || safeMode === "tab") {
     if (scorecard.chordScore !== null && scorecard.chordScore < 80) {
       tips.push(
-        `クロマチックの音程一致度は ${scorecard.chordScore}% でした。フレットの金属棒（フレット線）のすぐ左側を、指先を立てて押さえるとビビらず正確な音が出ます。`
+        `音程の一致度は ${scorecard.chordScore}% でした。フレットの金属線のすぐ左側を押さえ、開放弦（0F）では他の指が触れないよう意識するときれいに鳴ります。`
       );
     } else {
-      tips.push("各フレットの音程がクリアに鳴っています！次の指へ移るまで前の指をなるべく離さない（バタつきを抑える）意識も試してみましょう。");
+      tips.push("各音のピッチが正確に鳴っています！次の音へ移るときもリズムを一定に保てています。");
     }
   } else if (scorecard.matchedCount > 0) {
     if (scorecard.avgOffsetMs >= 35) {

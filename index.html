@@ -103,6 +103,15 @@
           >
             クロマチック練習
           </button>
+          <button
+            type="button"
+            class="practice-mode-tab"
+            data-practice-mode="tab"
+            role="tab"
+            aria-selected="false"
+          >
+            童謡TAB（単音）
+          </button>
         </div>
 
         <div class="control-grid">
@@ -141,6 +150,11 @@
                 <option value="5">5F〜8F</option>
               </select>
             </div>
+          </div>
+
+          <div class="control-group control-group--wide" id="tab-song-group" hidden>
+            <label class="control-label" for="tab-song-select">童謡TAB（パブリックドメイン）</label>
+            <select id="tab-song-select" class="input-select"></select>
           </div>
 
           <div class="control-group">

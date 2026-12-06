@@ -278,6 +278,189 @@ export function buildChromaticTargets({
   return targets;
 }
 
+export const NURSERY_CHORD_SONGS = [
+  {
+    id: "nursery-twinkle-chords",
+    name: "童謡: きらきら星（3コード）",
+    defaultBpm: 72,
+    chords: ["C", "C", "F", "C", "G", "C", "G", "C"],
+  },
+  {
+    id: "nursery-butterfly-chords",
+    name: "童謡: ちょうちょう（2コード）",
+    defaultBpm: 76,
+    chords: ["C", "G", "C", "G", "C", "G", "C", "C"],
+  },
+];
+
+// Public-domain nursery rhyme single-note TAB melodies in C major (low position 0F–5F)
+// Each note entry is [stringNumber, fret] or null (rest / sustain of preceding half note).
+const C4 = [2, 1];
+const D4 = [2, 3];
+const E4 = [1, 0];
+const F4 = [1, 1];
+const G4 = [1, 3];
+const A4 = [1, 5];
+
+export const NURSERY_TAB_SONGS = [
+  {
+    id: "twinkle",
+    name: "きらきら星（フランス民謡・PD）",
+    defaultBpm: 72,
+    bars: [
+      [C4, C4, G4, G4],
+      [A4, A4, G4, null],
+      [F4, F4, E4, E4],
+      [D4, D4, C4, null],
+      [G4, G4, F4, F4],
+      [E4, E4, D4, null],
+      [G4, G4, F4, F4],
+      [E4, E4, D4, null],
+      [C4, C4, G4, G4],
+      [A4, A4, G4, null],
+      [F4, F4, E4, E4],
+      [D4, D4, C4, null],
+    ],
+  },
+  {
+    id: "frog",
+    name: "かえるの合唱（ドイツ民謡・PD）",
+    defaultBpm: 76,
+    bars: [
+      [C4, D4, E4, F4],
+      [E4, D4, C4, null],
+      [E4, F4, G4, A4],
+      [G4, F4, E4, null],
+      [C4, null, C4, null],
+      [C4, null, C4, null],
+      [C4, D4, E4, F4],
+      [E4, D4, C4, null],
+    ],
+  },
+  {
+    id: "mary",
+    name: "メリーさんの羊（アメリカ民謡・PD）",
+    defaultBpm: 76,
+    bars: [
+      [E4, D4, C4, D4],
+      [E4, E4, E4, null],
+      [D4, D4, D4, null],
+      [E4, G4, G4, null],
+      [E4, D4, C4, D4],
+      [E4, E4, E4, C4],
+      [D4, D4, E4, D4],
+      [C4, null, null, null],
+    ],
+  },
+  {
+    id: "butterfly",
+    name: "ちょうちょう（民謡・PD）",
+    defaultBpm: 76,
+    bars: [
+      [G4, E4, E4, null],
+      [F4, D4, D4, null],
+      [C4, D4, E4, F4],
+      [G4, G4, G4, null],
+      [G4, E4, E4, null],
+      [F4, D4, D4, null],
+      [C4, E4, G4, G4],
+      [C4, null, null, null],
+    ],
+  },
+];
+
+/**
+ * Find any chord progression preset (standard presets + public-domain nursery chord songs).
+ * @param {string} id
+ */
+export function findChordPreset(id) {
+  return (
+    PRESET_PROGRESSIONS.find((p) => p.id === id) ??
+    NURSERY_CHORD_SONGS.find((p) => p.id === id) ??
+    null
+  );
+}
+
+/**
+ * Build target slots for a single bar of a public-domain TAB melody song.
+ * @param {string} songId
+ * @param {number} bpm
+ * @param {number} barIndex
+ * @param {number} [totalBars=Infinity]
+ */
+export function buildSingleTabBarTargets(songId, bpm, barIndex, totalBars = Infinity) {
+  const song = NURSERY_TAB_SONGS.find((s) => s.id === songId) ?? NURSERY_TAB_SONGS[0];
+  const slotMs = 30000 / bpm;
+  const barDurationMs = 8 * slotMs;
+  const barNotes = song.bars[barIndex % song.bars.length];
+  const activeBeats = [];
+  for (let beat = 0; beat < 4; beat += 1) {
+    if (barNotes[beat]) {
+      activeBeats.push(beat);
+    }
+  }
+  const isFinalBar = Number.isFinite(totalBars) && barIndex === totalBars - 1;
+
+  return activeBeats.map((beat, idx) => {
+    const [stringNumber, fret] = barNotes[beat];
+    const slotInBar = beat * 2;
+    const targetMidi = OPEN_STRING_MIDI[stringNumber] + fret;
+    const noteName = formatMidiNote(targetMidi);
+    const isFirstOverall = barIndex === 0 && idx === 0;
+    const isLastOverall = isFinalBar && idx === activeBeats.length - 1;
+    const prevBeat = idx > 0 ? activeBeats[idx - 1] : activeBeats[activeBeats.length - 1] - 4;
+    const nextBeat = idx < activeBeats.length - 1 ? activeBeats[idx + 1] : activeBeats[0] + 4;
+    return {
+      barIndex,
+      slotInBar,
+      chord: `${stringNumber}弦 ${fret}F (${noteName})`,
+      stringNumber,
+      fret,
+      targetMidi,
+      noteName,
+      targetFreqHz: 440 * Math.pow(2, (targetMidi - 69) / 12),
+      direction: "D",
+      timeMs: (barIndex * 8 + slotInBar) * slotMs,
+      prevGapMs: isFirstOverall ? barDurationMs : (beat - prevBeat) * 2 * slotMs,
+      nextGapMs: isLastOverall ? barDurationMs : (nextBeat - beat) * 2 * slotMs,
+    };
+  });
+}
+
+/**
+ * Build chronological single-note TAB target slots for a public-domain nursery rhyme song.
+ * @param {{songId?: string, bpm: number, loops?: number}} params
+ */
+export function buildTabTargets({ songId = "twinkle", bpm, loops = 1 }) {
+  const song = NURSERY_TAB_SONGS.find((s) => s.id === songId);
+  if (!song) {
+    throw new Error(`Unknown TAB song: ${songId}`);
+  }
+  if (!Number.isFinite(bpm) || bpm <= 0) {
+    throw new Error(`Invalid BPM: ${bpm}`);
+  }
+  if (!Number.isFinite(loops) || loops <= 0) {
+    return [];
+  }
+
+  const totalBars = song.bars.length * loops;
+  const targets = [];
+  for (let b = 0; b < totalBars; b += 1) {
+    const barTargets = buildSingleTabBarTargets(songId, bpm, b, totalBars);
+    for (const t of barTargets) {
+      targets.push({ ...t, index: targets.length });
+    }
+  }
+  const slotMs = 30000 / bpm;
+  const barDurationMs = 8 * slotMs;
+  for (let i = 0; i < targets.length; i += 1) {
+    targets[i].prevGapMs = i > 0 ? targets[i].timeMs - targets[i - 1].timeMs : barDurationMs;
+    targets[i].nextGapMs =
+      i < targets.length - 1 ? targets[i + 1].timeMs - targets[i].timeMs : barDurationMs;
+  }
+  return targets;
+}
+
 /**
  * Build chronological target strum slots for a progression, pattern, BPM, and loop count.
  * @param {string[]} chords

@@ -1,12 +1,16 @@
 import {
   CHORDS,
   PRESET_PROGRESSIONS,
+  NURSERY_CHORD_SONGS,
   STRUM_PATTERNS,
   STROKE_ONLY_PATTERNS,
   CHROMATIC_PATTERNS,
+  NURSERY_TAB_SONGS,
+  findChordPreset,
   findStrumPattern,
   buildTargetSlots,
   buildChromaticTargets,
+  buildSingleTabBarTargets,
 } from "./music.js";
 import {
   computeTimingWindows,
@@ -565,6 +569,7 @@ function initApp() {
     strokeBars: 4,
     chromaticPatternId: CHROMATIC_PATTERNS[0].id,
     chromaticStartFret: 1,
+    tabSongId: NURSERY_TAB_SONGS[0].id,
     bpm: initialPreset.defaultBpm,
     patternId: STRUM_PATTERNS[2].id, // 8ビート定番A default
     loops: "1", // "1" | "2" | "infinite"
@@ -647,6 +652,8 @@ function initApp() {
     chromaticPatternGroup: document.getElementById("chromatic-pattern-group"),
     chromaticPatternSelect: document.getElementById("chromatic-pattern-select"),
     chromaticFretSelect: document.getElementById("chromatic-fret-select"),
+    tabSongGroup: document.getElementById("tab-song-group"),
+    tabSongSelect: document.getElementById("tab-song-select"),
     patternSelectGroup: document.getElementById("pattern-select-group"),
 
     progressionSelect: document.getElementById("progression-select"),
@@ -1133,12 +1140,26 @@ function initApp() {
   // Progression & Pattern Controls
   function populateSelectors() {
     clearElement(dom.progressionSelect);
+    const stdGroup = document.createElement("optgroup");
+    stdGroup.label = "定番コード進行";
     for (const preset of PRESET_PROGRESSIONS) {
       const opt = document.createElement("option");
       opt.value = preset.id;
       opt.textContent = `${preset.name}（${preset.chords.join(" - ")}）`;
-      dom.progressionSelect.appendChild(opt);
+      stdGroup.appendChild(opt);
     }
+    dom.progressionSelect.appendChild(stdGroup);
+
+    const nurseryGroup = document.createElement("optgroup");
+    nurseryGroup.label = "童謡コード（著作権切れ）";
+    for (const song of NURSERY_CHORD_SONGS) {
+      const opt = document.createElement("option");
+      opt.value = song.id;
+      opt.textContent = `${song.name}（${song.chords.join(" - ")}）`;
+      nurseryGroup.appendChild(opt);
+    }
+    dom.progressionSelect.appendChild(nurseryGroup);
+
     const customOpt = document.createElement("option");
     customOpt.value = "custom";
     customOpt.textContent = "カスタム進行";
@@ -1170,6 +1191,17 @@ function initApp() {
         dom.chromaticPatternSelect.appendChild(opt);
       }
       dom.chromaticPatternSelect.value = state.chromaticPatternId;
+    }
+
+    if (dom.tabSongSelect) {
+      clearElement(dom.tabSongSelect);
+      for (const song of NURSERY_TAB_SONGS) {
+        const opt = document.createElement("option");
+        opt.value = song.id;
+        opt.textContent = song.name;
+        dom.tabSongSelect.appendChild(opt);
+      }
+      dom.tabSongSelect.value = state.tabSongId;
     }
 
     // Build 16-chord palette
@@ -1285,6 +1317,13 @@ function initApp() {
         (b) => `${b.stringNumber}弦 ${state.chromaticStartFret}〜${state.chromaticStartFret + 3}F`
       );
     }
+    if (state.practiceMode === "tab") {
+      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      return song.bars.map((barNotes, idx) => {
+        const first = barNotes.find(Boolean);
+        return first ? `${idx + 1}小節 (${first[0]}弦${first[1]}F)` : `${idx + 1}小節`;
+      });
+    }
     return state.chords;
   }
 
@@ -1297,11 +1336,13 @@ function initApp() {
     const isChord = state.practiceMode === "chord";
     const isStroke = state.practiceMode === "stroke";
     const isChromatic = state.practiceMode === "chromatic";
+    const isTab = state.practiceMode === "tab";
 
     if (dom.chordProgressionGroup) dom.chordProgressionGroup.hidden = !isChord;
     if (dom.strokeBarsGroup) dom.strokeBarsGroup.hidden = !isStroke;
     if (dom.chromaticPatternGroup) dom.chromaticPatternGroup.hidden = !isChromatic;
-    if (dom.patternSelectGroup) dom.patternSelectGroup.hidden = isChromatic;
+    if (dom.tabSongGroup) dom.tabSongGroup.hidden = !isTab;
+    if (dom.patternSelectGroup) dom.patternSelectGroup.hidden = isChromatic || isTab;
     if (!isChord && dom.customEditor) {
       dom.customEditor.hidden = true;
       dom.toggleEditorBtn.setAttribute("aria-expanded", "false");
@@ -1358,6 +1399,39 @@ function initApp() {
         const arrow = document.createElement("span");
         arrow.className = isBeat ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
         arrow.textContent = isBeat ? `${fret}F` : "・";
+
+        const badge = document.createElement("span");
+        badge.className = "slot-badge";
+        badge.dataset.slotBadge = String(slot);
+
+        cell.appendChild(subbeat);
+        cell.appendChild(arrow);
+        cell.appendChild(badge);
+        dom.timelineSlots.appendChild(cell);
+      }
+      return;
+    }
+
+    if (state.practiceMode === "tab") {
+      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      const barNotes = song.bars[barIndex % song.bars.length];
+      dom.timelinePatternName.textContent = `${song.name}（単音TAB）`;
+
+      for (let slot = 0; slot < 8; slot += 1) {
+        const isBeat = slot % 2 === 0;
+        const beat = Math.floor(slot / 2);
+        const note = isBeat ? barNotes[beat] : null;
+        const cell = document.createElement("div");
+        cell.className = `timeline-slot ${note ? "timeline-slot--target" : "timeline-slot--rest"}`;
+        cell.dataset.slot = String(slot);
+
+        const subbeat = document.createElement("span");
+        subbeat.className = "slot-subbeat";
+        subbeat.textContent = SUBBEAT_LABELS[slot];
+
+        const arrow = document.createElement("span");
+        arrow.className = note ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
+        arrow.textContent = note ? `${note[0]}弦${note[1]}F` : "・";
 
         const badge = document.createElement("span");
         badge.className = "slot-badge";
@@ -1443,7 +1517,40 @@ function initApp() {
       : `${barIndex + 1} 小節目（無限）`;
 
     if (state.practiceMode === "stroke") {
-      const pattern = findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0];
+      if (state.practiceMode === "tab") {
+      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      const barNotes = song.bars[barIndex % song.bars.length];
+      dom.timelinePatternName.textContent = `${song.name}（単音TAB）`;
+
+      for (let slot = 0; slot < 8; slot += 1) {
+        const isBeat = slot % 2 === 0;
+        const beat = Math.floor(slot / 2);
+        const note = isBeat ? barNotes[beat] : null;
+        const cell = document.createElement("div");
+        cell.className = `timeline-slot ${note ? "timeline-slot--target" : "timeline-slot--rest"}`;
+        cell.dataset.slot = String(slot);
+
+        const subbeat = document.createElement("span");
+        subbeat.className = "slot-subbeat";
+        subbeat.textContent = SUBBEAT_LABELS[slot];
+
+        const arrow = document.createElement("span");
+        arrow.className = note ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
+        arrow.textContent = note ? `${note[0]}弦${note[1]}F` : "・";
+
+        const badge = document.createElement("span");
+        badge.className = "slot-badge";
+        badge.dataset.slotBadge = String(slot);
+
+        cell.appendChild(subbeat);
+        cell.appendChild(arrow);
+        cell.appendChild(badge);
+        dom.timelineSlots.appendChild(cell);
+      }
+      return;
+    }
+
+    const pattern = findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0];
       dom.currentChordName.textContent = "ストローク";
       dom.currentChordHint.textContent = `左手で弦を軽くミュート（または開放弦）にして「${pattern.label}」のリズムに集中しましょう`;
       clearElement(dom.currentChordDiagram);
@@ -1480,6 +1587,33 @@ function initApp() {
       dom.afterNextChordName.textContent = hasAfter
         ? `${afterBarDef.stringNumber}弦`
         : "—";
+      renderProgressionStrip(barIndex);
+      return;
+    }
+
+    if (state.practiceMode === "tab") {
+      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      const barNotes = song.bars[barIndex % song.bars.length];
+      const nextNotes = song.bars[(barIndex + 1) % song.bars.length];
+      const formatBarTab = (notes) =>
+        notes.map((n) => (n ? `${n[0]}弦${n[1]}F` : "休")).join(" → ");
+      const hasNext = !finite || barIndex + 1 < totalBars;
+      const hasAfter = !finite || barIndex + 2 < totalBars;
+      const afterNotes = song.bars[(barIndex + 2) % song.bars.length];
+
+      dom.currentChordName.textContent = song.name.split("（")[0];
+      dom.currentChordHint.textContent = `この小節のTAB: ${formatBarTab(barNotes)}`;
+      const firstNote = barNotes.find(Boolean) ?? [2, 1];
+      renderChromaticDiagram(
+        dom.currentChordDiagram,
+        firstNote[0],
+        1,
+        barNotes.filter((n) => n && n[0] === firstNote[0] && n[1] >= 1).map((n) => n[1])
+      );
+
+      dom.nextChordName.textContent = hasNext ? formatBarTab(nextNotes) : "END";
+      clearElement(dom.nextChordDiagram);
+      dom.afterNextChordName.textContent = hasAfter ? formatBarTab(afterNotes) : "—";
       renderProgressionStrip(barIndex);
       return;
     }
@@ -1550,6 +1684,7 @@ function initApp() {
     if (dom.strokeBarsSelect) dom.strokeBarsSelect.disabled = disabled;
     if (dom.chromaticPatternSelect) dom.chromaticPatternSelect.disabled = disabled;
     if (dom.chromaticFretSelect) dom.chromaticFretSelect.disabled = disabled;
+    if (dom.tabSongSelect) dom.tabSongSelect.disabled = disabled;
     dom.bpmSlider.disabled = disabled;
     dom.bpmNumber.disabled = disabled;
     dom.bpmDecBtn.disabled = disabled;
@@ -1590,7 +1725,10 @@ function initApp() {
   let chromaticSampleRate = 48000;
 
   function handleChromaticFrame({ samples, sampleRate }) {
-    if (!state.running || state.run?.practiceMode !== "chromatic") {
+    if (
+      !state.running ||
+      (state.run?.practiceMode !== "chromatic" && state.run?.practiceMode !== "tab")
+    ) {
       return;
     }
     chromaticSampleRate = sampleRate || 48000;
@@ -1614,6 +1752,9 @@ function initApp() {
         barIndex,
         totalBars
       );
+    }
+    if (run.practiceMode === "tab") {
+      return buildSingleTabBarTargets(run.tabSongId, run.bpm, barIndex, totalBars);
     }
     return buildSingleBarTargets(run.chords, run.patternId, run.bpm, barIndex, totalBars);
   }
@@ -1686,7 +1827,7 @@ function initApp() {
     let resolvedTargetLabel =
       bestMatch?.target?.chord || strum.targetChord || run.chords[run.currentBarIndex % run.chords.length];
 
-    if (run.practiceMode === "chromatic") {
+    if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
       const targetFreq = bestMatch?.target?.targetFreqHz ?? null;
       const minRms = Math.min(0.008, Math.max(0.003, state.noiseGate * 0.35));
       const pitch =
@@ -1753,15 +1894,13 @@ function initApp() {
       return;
     }
 
-    if (run.practiceMode === "chromatic") {
+    if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
       if (resolvedChordStatus === "OK") {
         setLiveFeedback("ok", timingLabel, `${resolvedTargetLabel} 正確な音程です！`);
       } else if (resolvedChordStatus === "CLOSE") {
         setLiveFeedback("close", timingLabel, `おしい音程（目標: ${resolvedTargetLabel} / 検出: ${resolvedDetected}）`);
-      } else if (resolvedChordStatus === "WRONG") {
-        setLiveFeedback("wrong", timingLabel, `音程違い（目標: ${resolvedTargetLabel} / 検出: ${resolvedDetected}）`);
       } else {
-        setLiveFeedback("idle", timingLabel, `単音検出（${resolvedDetected}）`);
+        setLiveFeedback("wrong", timingLabel, `音程違い（目標: ${resolvedTargetLabel} / 検出: ${resolvedDetected}）`);
       }
       return;
     }
@@ -1872,22 +2011,33 @@ function initApp() {
       const barDurationMs = 8 * slotMs;
       const chromaticPat =
         CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
+      const tabSong =
+        NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
 
       const run = {
         practiceMode: state.practiceMode,
         progressionId:
           state.practiceMode === "chord"
             ? state.progressionId
-            : `${state.practiceMode}:${state.practiceMode === "chromatic" ? state.chromaticPatternId : state.patternId}`,
+            : `${state.practiceMode}:${
+                state.practiceMode === "chromatic"
+                  ? state.chromaticPatternId
+                  : state.practiceMode === "tab"
+                    ? state.tabSongId
+                    : state.patternId
+              }`,
         progressionName:
           state.practiceMode === "stroke"
             ? `ストローク集中（${(findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0]).name}）`
             : state.practiceMode === "chromatic"
               ? `${chromaticPat.name} (${state.chromaticStartFret}F〜)`
-              : state.progressionName,
+              : state.practiceMode === "tab"
+                ? tabSong.name
+                : state.progressionName,
         chords: [...modeBars],
         chromaticPatternId: state.chromaticPatternId,
         chromaticStartFret: state.chromaticStartFret,
+        tabSongId: state.tabSongId,
         bpm: state.bpm,
         patternId: state.patternId,
         loops: state.loops,
@@ -1906,7 +2056,7 @@ function initApp() {
       state.run = run;
       setControlsDisabled(true);
 
-      if (run.practiceMode === "chromatic") {
+      if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
         chromaticRing.fill(0);
         chromaticRingFilled = 0;
         engine.setFrameListener(handleChromaticFrame);
@@ -1953,7 +2103,7 @@ function initApp() {
 
           if (beatIndex === 0 || barIndex !== run.currentBarIndex) {
             run.currentBarIndex = barIndex;
-            if (run.practiceMode === "chromatic") {
+            if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
               renderTimelineGrid(barIndex);
             }
             clearTimelineSlotBadges();
@@ -2027,7 +2177,9 @@ function initApp() {
     const modeTitle =
       run.practiceMode === "chromatic"
         ? "クロマチック"
-        : pattern.name;
+        : run.practiceMode === "tab"
+          ? "童謡TAB（単音）"
+          : pattern.name;
 
     state.lastScorecard = scorecard;
     dom.scorecardSection.hidden = false;
@@ -2384,7 +2536,7 @@ function initApp() {
 
   function loadProgressionIntoControls({ id, name, chords, bpm, patternId, loops }) {
     const validChords = Array.isArray(chords) && chords.length > 0 ? [...chords] : ["C", "G", "Am", "F"];
-    const matchingPreset = PRESET_PROGRESSIONS.find((p) => p.id === id);
+    const matchingPreset = findChordPreset(id);
 
     if (matchingPreset) {
       state.progressionId = matchingPreset.id;
@@ -2782,7 +2934,7 @@ function initApp() {
       tab.addEventListener("click", () => {
         if (state.running || state.starting) return;
         const mode = tab.dataset.practiceMode;
-        if (mode === "chord" || mode === "stroke" || mode === "chromatic") {
+        if (mode === "chord" || mode === "stroke" || mode === "chromatic" || mode === "tab") {
           state.practiceMode = mode;
           syncPracticeModeUI();
         }
@@ -2814,6 +2966,18 @@ function initApp() {
       });
     }
 
+    if (dom.tabSongSelect) {
+      dom.tabSongSelect.addEventListener("change", () => {
+        state.tabSongId = dom.tabSongSelect.value;
+        const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId);
+        if (song && Number.isFinite(song.defaultBpm)) {
+          setBpm(song.defaultBpm);
+        }
+        renderTimelineGrid(0);
+        updateChordStageForBar(0);
+      });
+    }
+
     // Progression selection
     dom.progressionSelect.addEventListener("change", () => {
       const val = dom.progressionSelect.value;
@@ -2826,7 +2990,7 @@ function initApp() {
         renderCustomSequenceChips();
         return;
       }
-      const preset = PRESET_PROGRESSIONS.find((p) => p.id === val);
+      const preset = findChordPreset(val);
       if (preset) {
         loadProgressionIntoControls({
           id: preset.id,
