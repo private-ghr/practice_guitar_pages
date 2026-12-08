@@ -2020,3 +2020,38 @@ body {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.history-stats-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.history-stat-chip {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-stat-chip__label {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.history-stat-chip__value {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}

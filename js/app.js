@@ -8,7 +8,6 @@ import {
   NURSERY_TAB_SONGS,
   findChordPreset,
   findStrumPattern,
-  buildTargetSlots,
   buildChromaticTargets,
   buildSingleTabBarTargets,
 } from "./music.js";
@@ -18,8 +17,34 @@ import {
   evaluateSession,
   generateBuiltInCoach,
 } from "./scoring.js";
-import { GuitarAudioEngine, CHORD_WINDOW_END_MS } from "./audio-engine.js";
+import { GuitarAudioEngine } from "./audio-engine.js";
+import {
+  computeHistoryStats,
+  buildHistoryExportPayload,
+  parseImportedHistory,
+} from "./history-stats.js";
 import { rmsToDbfs, rmsToMeterPercent } from "./dsp.js";
+import { renderChromaticDiagram, renderFretDiagram } from "./diagrams.js";
+import {
+  buildTargetsForBarCount,
+  buildSingleBarTargets,
+  buildSingleChromaticBarTargets,
+  computeLiveMissDeadlineMs,
+} from "./targets.js";
+import {
+  SUBBEAT_LABELS,
+  CHORD_TIPS,
+  readStorageJson,
+  writeStorageJson,
+  clamp,
+  clearElement,
+  formatOffsetLabel,
+  formatTimestamp,
+  computeRank,
+  describeCoachFallback,
+  isStandalonePwa,
+  buildMicPermissionHelp,
+} from "./ui-helpers.js";
 import {
   TUNING_PRESETS,
   getPresetStrings,
@@ -42,517 +67,12 @@ const PREFS_STORAGE_KEY = "guitar_practice_prefs_v1";
 const DEVICE_LATENCY_STORAGE_KEY = "guitar_practice_device_latency_v1";
 const LOCAL_HISTORY_STORAGE_KEY = "guitar_practice_history_v1";
 const MAX_LOCAL_HISTORY = 30;
-const SUBBEAT_LABELS = ["1", "＆", "2", "＆", "3", "＆", "4", "＆"];
-const SVG_NS = "http://www.w3.org/2000/svg";
 
-const CHORD_TIPS = {
-  F: "人差し指の少し側面で1・2・6弦を押さえると鳴りやすいです",
-  Bm: "2フレットを軽くセーハし、先に中指・薬指・小指を置くと安定します",
-  "F#m": "人差し指の上に中指を重ねてセーハを補助するのもおすすめです",
-  C: "6弦は弾かず（ミュート）、5弦から1弦をクリアに鳴らしましょう",
-  D: "4弦から1弦を中心に弾くと濁らずきれいに響きます",
-  G: "6弦3フレットをしっかり押さえて大きくストロークしましょう",
-  Em: "中指と薬指の2本だけ。力を抜いて全弦を響かせましょう",
-  Am: "Cコードと形が似ています。5弦から下を鳴らしましょう",
+export {
+  buildSingleBarTargets,
+  buildSingleChromaticBarTargets,
+  computeLiveMissDeadlineMs,
 };
-
-function readStorageJson(key, fallback) {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) {
-      return fallback;
-    }
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStorageJson(key, value) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota or private-mode failures
-  }
-}
-
-function clamp(val, min, max) {
-  return Math.max(min, Math.min(max, val));
-}
-
-function clearElement(el) {
-  while (el.firstChild) {
-    el.removeChild(el.firstChild);
-  }
-}
-
-function createSvgElement(tag, attrs = {}) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    el.setAttribute(k, String(v));
-  }
-  return el;
-}
-
-/**
- * Render an inline SVG chromatic fretboard guide highlighting the target string & 4-fret span.
- * @param {HTMLElement} container
- * @param {number} stringNumber
- * @param {number} startFret
- * @param {number[]} fretNumbers
- */
-function renderChromaticDiagram(container, stringNumber, startFret, fretNumbers = []) {
-  clearElement(container);
-  const width = 180;
-  const height = 206;
-  const svg = createSvgElement("svg", {
-    viewBox: `0 0 ${width} ${height}`,
-    role: "img",
-    "aria-label": `${stringNumber}弦 ${startFret}〜${startFret + 3}フレット クロマチック図`,
-  });
-
-  const leftX = 34;
-  const stringGap = 22;
-  const topY = 40;
-  const fretGap = 34;
-  const numFrets = 4;
-  const rightX = leftX + stringGap * 5;
-  const bottomY = topY + fretGap * numFrets;
-
-  for (let f = 0; f <= numFrets; f += 1) {
-    const y = topY + f * fretGap;
-    const isNut = f === 0 && startFret === 1;
-    svg.appendChild(
-      createSvgElement("line", {
-        x1: leftX,
-        y1: y,
-        x2: rightX,
-        y2: y,
-        stroke: isNut ? "#f8fafc" : "#475569",
-        "stroke-width": isNut ? 5 : 1.8,
-      })
-    );
-  }
-
-  for (let s = 0; s < 6; s += 1) {
-    const x = leftX + s * stringGap;
-    const isActiveString = 6 - s === stringNumber;
-    svg.appendChild(
-      createSvgElement("line", {
-        x1: x,
-        y1: topY,
-        x2: x,
-        y2: bottomY,
-        stroke: isActiveString ? "#38bdf8" : "#64748b",
-        "stroke-width": isActiveString ? 2.8 : 1.4,
-      })
-    );
-  }
-
-  if (startFret > 1) {
-    const label = createSvgElement("text", {
-      x: 10,
-      y: topY + fretGap * 0.65,
-      fill: "#94a3b8",
-      "font-size": "12",
-      "font-weight": "700",
-    });
-    label.textContent = `${startFret}F`;
-    svg.appendChild(label);
-  }
-
-  const x = leftX + (6 - stringNumber) * stringGap;
-  fretNumbers.forEach((fNum, idx) => {
-    const rel = fNum - startFret + 1;
-    if (rel < 1 || rel > 4) return;
-    const cy = topY + (rel - 0.5) * fretGap;
-    svg.appendChild(
-      createSvgElement("circle", {
-        cx: x,
-        cy,
-        r: 9,
-        fill: "#38bdf8",
-      })
-    );
-    const txt = createSvgElement("text", {
-      x,
-      y: cy + 4,
-      fill: "#0f172a",
-      "font-size": "11",
-      "font-weight": "700",
-      "text-anchor": "middle",
-    });
-    txt.textContent = String(idx + 1);
-    svg.appendChild(txt);
-  });
-
-  container.appendChild(svg);
-}
-
-/**
- * Render an inline SVG guitar chord fret diagram from CHORDS[chordName] using safe DOM APIs.
- * @param {HTMLElement} container
- * @param {string} chordName
- * @param {boolean} [compact=false]
- */
-function renderFretDiagram(container, chordName, compact = false) {
-  clearElement(container);
-  const chord = CHORDS[chordName];
-  if (!chord) {
-    return;
-  }
-
-  const width = 180;
-  const height = compact ? 186 : 206;
-  const svg = createSvgElement("svg", {
-    viewBox: `0 0 ${width} ${height}`,
-    role: "img",
-    "aria-label": `${chord.name} の押さえ方`,
-  });
-
-  const leftX = 34;
-  const stringGap = 22;
-  const topY = 40;
-  const fretGap = 34;
-  const numFrets = 4;
-  const rightX = leftX + stringGap * 5;
-  const bottomY = topY + fretGap * numFrets;
-
-  // Fret lines
-  for (let f = 0; f <= numFrets; f += 1) {
-    const y = topY + f * fretGap;
-    const isNut = f === 0 && chord.baseFret === 1;
-    svg.appendChild(
-      createSvgElement("line", {
-        x1: leftX,
-        y1: y,
-        x2: rightX,
-        y2: y,
-        stroke: isNut ? "#f8fafc" : "#475569",
-        "stroke-width": isNut ? 5 : 1.8,
-        "stroke-linecap": "round",
-      })
-    );
-  }
-
-  // String lines (6th on left to 1st on right)
-  for (let s = 0; s < 6; s += 1) {
-    const x = leftX + s * stringGap;
-    svg.appendChild(
-      createSvgElement("line", {
-        x1: x,
-        y1: topY,
-        x2: x,
-        y2: bottomY,
-        stroke: "#94a3b8",
-        "stroke-width": Math.max(1.2, 2.5 - s * 0.24),
-      })
-    );
-  }
-
-  // Base fret marker when above 1st fret
-  if (chord.baseFret > 1) {
-    const label = createSvgElement("text", {
-      x: 15,
-      y: topY + fretGap * 0.62,
-      fill: "#fbbf24",
-      "font-size": 13,
-      "font-weight": 800,
-      "text-anchor": "middle",
-    });
-    label.textContent = `${chord.baseFret}fr`;
-    svg.appendChild(label);
-  }
-
-  // Detect barre on baseFret with finger 1 across 2+ strings
-  const barreStrings = [];
-  for (let s = 0; s < 6; s += 1) {
-    if (chord.frets[s] === chord.baseFret && chord.fingers[s] === 1) {
-      barreStrings.push(s);
-    }
-  }
-  const hasBarre = barreStrings.length >= 2;
-  const barreSet = new Set(hasBarre ? barreStrings : []);
-
-  if (hasBarre) {
-    const firstS = Math.min(...barreStrings);
-    const lastS = Math.max(...barreStrings);
-    const bx1 = leftX + firstS * stringGap - 9;
-    const bx2 = leftX + lastS * stringGap + 9;
-    const by = topY + fretGap * 0.5 - 9;
-    svg.appendChild(
-      createSvgElement("rect", {
-        x: bx1,
-        y: by,
-        width: bx2 - bx1,
-        height: 18,
-        rx: 9,
-        fill: "#38bdf8",
-      })
-    );
-    const barreText = createSvgElement("text", {
-      x: (bx1 + bx2) / 2,
-      y: by + 13,
-      fill: "#06131f",
-      "font-size": 11,
-      "font-weight": 900,
-      "text-anchor": "middle",
-    });
-    barreText.textContent = "1";
-    svg.appendChild(barreText);
-  }
-
-  // Open / muted markers and finger dots
-  for (let s = 0; s < 6; s += 1) {
-    const x = leftX + s * stringGap;
-    const fret = chord.frets[s];
-    const finger = chord.fingers[s];
-
-    if (fret === null || fret === undefined) {
-      const mute = createSvgElement("text", {
-        x,
-        y: 25,
-        fill: "#f43f5e",
-        "font-size": 16,
-        "font-weight": 800,
-        "text-anchor": "middle",
-      });
-      mute.textContent = "×";
-      svg.appendChild(mute);
-    } else if (fret === 0) {
-      svg.appendChild(
-        createSvgElement("circle", {
-          cx: x,
-          cy: 20,
-          r: 6,
-          fill: "none",
-          stroke: "#34d399",
-          "stroke-width": 2.2,
-        })
-      );
-    } else if (!barreSet.has(s)) {
-      const relFret = clamp(fret - chord.baseFret + 1, 1, numFrets);
-      const cy = topY + (relFret - 0.5) * fretGap;
-      svg.appendChild(
-        createSvgElement("circle", {
-          cx: x,
-          cy,
-          r: 10,
-          fill: "#38bdf8",
-          stroke: "#0c192b",
-          "stroke-width": 1.5,
-        })
-      );
-      if (finger) {
-        const fingerLabel = createSvgElement("text", {
-          x,
-          y: cy + 4,
-          fill: "#06131f",
-          "font-size": 11.5,
-          "font-weight": 900,
-          "text-anchor": "middle",
-        });
-        fingerLabel.textContent = String(finger);
-        svg.appendChild(fingerLabel);
-      }
-    }
-
-    if (!compact) {
-      const strNum = createSvgElement("text", {
-        x,
-        y: bottomY + 19,
-        fill: "#64748b",
-        "font-size": 11,
-        "font-weight": 700,
-        "text-anchor": "middle",
-      });
-      strNum.textContent = String(6 - s);
-      svg.appendChild(strNum);
-    }
-  }
-
-  container.appendChild(svg);
-}
-
-/**
- * Build target slots for an arbitrary exact number of bars (supports infinite-loop stops mid-cycle).
- */
-function buildTargetsForBarCount(chords, patternId, bpm, barCount) {
-  if (!Array.isArray(chords) || chords.length === 0 || barCount <= 0) {
-    return [];
-  }
-  const neededLoops = Math.ceil(barCount / chords.length);
-  const allTargets = buildTargetSlots(chords, patternId, bpm, neededLoops);
-  const trimmed = allTargets.filter((t) => t.barIndex < barCount);
-  const barDurationMs = (60 / bpm) * 4 * 1000;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    trimmed[i] = {
-      ...trimmed[i],
-      index: i,
-      prevGapMs: i > 0 ? trimmed[i].timeMs - trimmed[i - 1].timeMs : barDurationMs,
-      nextGapMs:
-        i < trimmed.length - 1 ? trimmed[i + 1].timeMs - trimmed[i].timeMs : barDurationMs,
-    };
-  }
-  return trimmed;
-}
-
-/**
- * Compute target slots for a single bar index (used for live playhead & infinite-loop judgment).
- * Matches `buildTargetSlots()` boundary gaps on bar 0 and the final bar of a finite session.
- * @param {string[]} chords
- * @param {string} patternId
- * @param {number} bpm
- * @param {number} barIndex
- * @param {number} [totalBars=Infinity]
- */
-export function buildSingleBarTargets(chords, patternId, bpm, barIndex, totalBars = Infinity) {
-  const pattern = findStrumPattern(patternId) ?? STRUM_PATTERNS[0];
-  const slotMs = 30000 / bpm;
-  const barDurationMs = 8 * slotMs;
-  const chord = chords[barIndex % chords.length];
-
-  const activeIndices = [];
-  for (let s = 0; s < 8; s += 1) {
-    if (pattern.slots[s]) {
-      activeIndices.push(s);
-    }
-  }
-
-  const isFinalBar = Number.isFinite(totalBars) && barIndex === totalBars - 1;
-
-  return activeIndices.map((slotInBar, idx) => {
-    const isFirstOverall = barIndex === 0 && idx === 0;
-    const isLastOverall = isFinalBar && idx === activeIndices.length - 1;
-    const prevSlot = idx > 0 ? activeIndices[idx - 1] : activeIndices[activeIndices.length - 1] - 8;
-    const nextSlot = idx < activeIndices.length - 1 ? activeIndices[idx + 1] : activeIndices[0] + 8;
-    const prevGapMs = isFirstOverall ? barDurationMs : (slotInBar - prevSlot) * slotMs;
-    const nextGapMs = isLastOverall ? barDurationMs : (nextSlot - slotInBar) * slotMs;
-    return {
-      barIndex,
-      slotInBar,
-      chord,
-      direction: pattern.slots[slotInBar],
-      timeMs: (barIndex * 8 + slotInBar) * slotMs,
-      prevGapMs,
-      nextGapMs,
-    };
-  });
-}
-
-export function buildSingleChromaticBarTargets(
-  patternId,
-  startFret,
-  bpm,
-  barIndex,
-  totalBars = Infinity
-) {
-  const pattern = CHROMATIC_PATTERNS.find((p) => p.id === patternId) ?? CHROMATIC_PATTERNS[0];
-  const baseFret = Number.isFinite(startFret) ? Math.max(1, Math.min(12, Math.round(startFret))) : 1;
-  const slotMs = 30000 / bpm;
-  const barDurationMs = 8 * slotMs;
-  const barDef = pattern.bars[barIndex % pattern.bars.length];
-  const openMidiMap = { 6: 40, 5: 45, 4: 50, 3: 55, 2: 59, 1: 64 };
-  const noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-  const openMidi = openMidiMap[barDef.stringNumber];
-  const isFinalBar = Number.isFinite(totalBars) && barIndex === totalBars - 1;
-
-  return barDef.offsets.map((fretOffset, beat) => {
-    const slotInBar = beat * 2;
-    const fret = baseFret + fretOffset;
-    const targetMidi = openMidi + fret;
-    const pc = ((targetMidi % 12) + 12) % 12;
-    const octave = Math.floor(targetMidi / 12) - 1;
-    const noteName = `${noteNames[pc]}${octave}`;
-    const isFirstOverall = barIndex === 0 && beat === 0;
-    const isLastOverall = isFinalBar && beat === 3;
-    return {
-      barIndex,
-      slotInBar,
-      chord: `${barDef.stringNumber}弦 ${fret}F (${noteName})`,
-      stringNumber: barDef.stringNumber,
-      fret,
-      finger: fretOffset + 1,
-      targetMidi,
-      noteName,
-      targetFreqHz: 440 * Math.pow(2, (targetMidi - 69) / 12),
-      direction: "D",
-      timeMs: (barIndex * 8 + slotInBar) * slotMs,
-      prevGapMs: isFirstOverall ? barDurationMs : 2 * slotMs,
-      nextGapMs: isLastOverall ? barDurationMs : 2 * slotMs,
-    };
-  });
-}
-
-/**
- * Compute the elapsed session time (ms) after which an unclaimed target slot can safely
- * be marked live-MISS without racing the post-onset chord capture window and audio latency.
- * @param {number} targetTimeMs
- * @param {number} windowMaxMs
- * @param {number} [strumReportDelayMs=CHORD_WINDOW_END_MS + 40]
- * @returns {number}
- */
-export function computeLiveMissDeadlineMs(
-  targetTimeMs,
-  windowMaxMs,
-  strumReportDelayMs = CHORD_WINDOW_END_MS + 40
-) {
-  const safeDelayMs = Number.isFinite(strumReportDelayMs)
-    ? Math.max(CHORD_WINDOW_END_MS + 40, strumReportDelayMs)
-    : CHORD_WINDOW_END_MS + 40;
-  return targetTimeMs + windowMaxMs + safeDelayMs;
-}
-
-function formatOffsetLabel(avgOffsetMs, matchedCount) {
-  if (!matchedCount) {
-    return "判定なし";
-  }
-  if (avgOffsetMs >= 15) {
-    return `+${avgOffsetMs}ms 遅れ気味`;
-  }
-  if (avgOffsetMs <= -15) {
-    return `${avgOffsetMs}ms 走り気味`;
-  }
-  const prefix = avgOffsetMs > 0 ? "+" : "";
-  return `${prefix}${avgOffsetMs}ms ジャスト`;
-}
-
-function formatTimestamp(isoString) {
-  if (!isoString) {
-    return "";
-  }
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  const m = date.getMonth() + 1;
-  const d = date.getDate();
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${m}/${d} ${hh}:${mm}`;
-}
-
-function computeRank(score) {
-  if (score >= 90) return "S";
-  if (score >= 80) return "A";
-  if (score >= 65) return "B";
-  return "C";
-}
-
-function describeCoachFallback(result) {
-  switch (result?.code) {
-    case "disabled":
-      return "ローカル agy コーチは現在オフに設定されています（サーバー設定で有効化できます）。上の内蔵アドバイスを参考にしてください。";
-    case "not_found":
-      return "この環境で `agy` コマンドが見つかりませんでした。上の内蔵アドバイスをそのまま活用できます。";
-    case "timeout":
-      return "ローカル `agy` からの応答がタイムアウトしました。少し時間をおいて「agy にアドバイスをもらう」を再度お試しください。";
-    case "network_error":
-      return "ローカルサーバーに接続できませんでした。オフラインでも上の内蔵アドバイスは利用できます。";
-    default:
-      return `ローカル agy コーチから回答を取得できませんでした（${result?.error || "不明なエラー"}）。上の内蔵アドバイスをご確認ください。`;
-  }
-}
 
 function initApp() {
   const savedPrefs = readStorageJson(PREFS_STORAGE_KEY, {});
@@ -736,12 +256,19 @@ function initApp() {
     quickQuestions: document.getElementById("quick-questions"),
 
     historyList: document.getElementById("history-list"),
+    historyStatsBar: document.getElementById("history-stats-bar"),
     historySourceNote: document.getElementById("history-source-note"),
+    exportHistoryBtn: document.getElementById("export-history-btn"),
+    importHistoryBtn: document.getElementById("import-history-btn"),
+    importHistoryInput: document.getElementById("import-history-input"),
     refreshHistoryBtn: document.getElementById("refresh-history-btn"),
 
     audioModalBackdrop: document.getElementById("audio-modal-backdrop"),
     closeAudioModalBtn: document.getElementById("close-audio-modal-btn"),
     saveCloseAudioModalBtn: document.getElementById("save-close-audio-modal-btn"),
+    micPermissionBadge: document.getElementById("mic-permission-badge"),
+    requestMicPermissionBtn: document.getElementById("request-mic-permission-btn"),
+    micPermissionGuide: document.getElementById("mic-permission-guide"),
     inputModeButtons: Array.from(document.querySelectorAll("[data-input-mode]")),
     inputModeDesc: document.getElementById("input-mode-desc"),
     audioDeviceSelect: document.getElementById("audio-device-select"),
@@ -1118,11 +645,15 @@ function initApp() {
         syncAudioControlsUI();
         const msg =
           err?.name === "NotAllowedError"
-            ? "マイクへのアクセスが拒否されました。ブラウザのアドレスバー付近のマイク許可設定を確認してください。"
+            ? `マイクへのアクセスが拒否されました。${buildMicPermissionHelp({
+                standalone: isStandalonePwa(),
+                userAgent: navigator.userAgent,
+              })}`
             : isMissingDevice
               ? "選択していたオーディオ入力デバイスが見つからなかったため既定の入力に戻しました。もう一度開始するか、オーディオ設定で別のデバイスを選んでください。"
               : `オーディオ入力を開始できませんでした: ${err?.message || err}`;
         showNotice(msg);
+        syncMicPermissionUI();
         return false;
       }
     })();
@@ -2428,8 +1959,44 @@ function initApp() {
     writeStorageJson(LOCAL_HISTORY_STORAGE_KEY, merged);
   }
 
+  function renderHistoryStats(items) {
+    if (!dom.historyStatsBar) return;
+    clearElement(dom.historyStatsBar);
+    const stats = computeHistoryStats(items);
+    if (stats.totalSessions === 0) {
+      dom.historyStatsBar.hidden = true;
+      return;
+    }
+    dom.historyStatsBar.hidden = false;
+    const chips = [
+      { label: "総練習回数", value: `${stats.totalSessions}回` },
+      { label: "連続練習", value: `${stats.streakDays}日` },
+      {
+        label: "平均スコア",
+        value: stats.avgScore !== null ? `${stats.avgScore}点` : "-",
+      },
+      {
+        label: "最高スコア",
+        value: stats.bestScore !== null ? `${stats.bestScore}点` : "-",
+      },
+    ];
+    for (const chip of chips) {
+      const el = document.createElement("div");
+      el.className = "history-stat-chip";
+      const lbl = document.createElement("span");
+      lbl.className = "history-stat-chip__label";
+      lbl.textContent = chip.label;
+      const val = document.createElement("span");
+      val.className = "history-stat-chip__value";
+      val.textContent = chip.value;
+      el.append(lbl, val);
+      dom.historyStatsBar.appendChild(el);
+    }
+  }
+
   function renderHistoryItems(items, sourceLabel) {
     dom.historySourceNote.textContent = sourceLabel;
+    renderHistoryStats(items);
     clearElement(dom.historyList);
 
     if (!items || items.length === 0) {
@@ -2579,9 +2146,55 @@ function initApp() {
   }
 
   // Modal open/close
+  let micPermStatusBound = false;
+
+  async function syncMicPermissionUI() {
+    if (!dom.micPermissionBadge || !dom.micPermissionGuide) return;
+    const helpText = buildMicPermissionHelp({
+      standalone: isStandalonePwa(),
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+    });
+
+    if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+      dom.micPermissionBadge.className = "status-pill status-pill--muted";
+      dom.micPermissionBadge.textContent = state.audioReady ? "許可済み" : "開始時に確認";
+      dom.micPermissionGuide.textContent = helpText;
+      return;
+    }
+
+    try {
+      const status = await navigator.permissions.query({ name: "microphone" });
+      if (!micPermStatusBound) {
+        micPermStatusBound = true;
+        status.addEventListener("change", () => {
+          syncMicPermissionUI();
+        });
+      }
+      if (status.state === "granted") {
+        dom.micPermissionBadge.className = "status-pill status-pill--ok";
+        dom.micPermissionBadge.textContent = "許可済み";
+        dom.micPermissionGuide.textContent =
+          "マイクは許可されています。音が入らない場合は入力デバイス・入力チャンネルをご確認ください。";
+      } else if (status.state === "denied") {
+        dom.micPermissionBadge.className = "status-pill status-pill--warn";
+        dom.micPermissionBadge.textContent = "ブロック中";
+        dom.micPermissionGuide.textContent = helpText;
+      } else {
+        dom.micPermissionBadge.className = "status-pill status-pill--muted";
+        dom.micPermissionBadge.textContent = "未確認（開始時に許可）";
+        dom.micPermissionGuide.textContent = helpText;
+      }
+    } catch {
+      dom.micPermissionBadge.className = "status-pill status-pill--muted";
+      dom.micPermissionBadge.textContent = state.audioReady ? "許可済み" : "開始時に確認";
+      dom.micPermissionGuide.textContent = helpText;
+    }
+  }
+
   function openAudioModal() {
     dom.audioModalBackdrop.hidden = false;
     syncAudioControlsUI();
+    syncMicPermissionUI();
     refreshAudioDevices();
   }
 
@@ -3210,6 +2823,18 @@ function initApp() {
     }
 
     dom.testInputBtn.addEventListener("click", toggleMicPreview);
+    if (dom.requestMicPermissionBtn) {
+      dom.requestMicPermissionBtn.addEventListener("click", async () => {
+        dom.requestMicPermissionBtn.disabled = true;
+        try {
+          await ensureAudioInputStarted({ forceRestart: true });
+          await refreshAudioDevices();
+          await syncMicPermissionUI();
+        } finally {
+          dom.requestMicPermissionBtn.disabled = false;
+        }
+      });
+    }
     if (dom.stageMicTestBtn) {
       dom.stageMicTestBtn.addEventListener("click", toggleMicPreview);
     }
@@ -3325,6 +2950,57 @@ function initApp() {
     dom.refreshHistoryBtn.addEventListener("click", () => {
       loadAndRenderHistory();
     });
+
+    if (dom.exportHistoryBtn) {
+      dom.exportHistoryBtn.addEventListener("click", async () => {
+        const local = getLocalHistory();
+        const remote = await fetchHistory(200);
+        const merged = remote.ok ? mergeHistories(remote.items, local, 200) : local;
+        if (merged.length === 0) {
+          showNotice("エクスポートできる練習履歴がありません。");
+          return;
+        }
+        const payload = buildHistoryExportPayload(merged);
+        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const day = new Date().toISOString().slice(0, 10);
+        a.href = url;
+        a.download = `guitar-practice-history-${day}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showNotice(`${merged.length}件の練習履歴をエクスポートしました。`);
+      });
+    }
+
+    if (dom.importHistoryBtn && dom.importHistoryInput) {
+      dom.importHistoryBtn.addEventListener("click", () => {
+        dom.importHistoryInput.click();
+      });
+      dom.importHistoryInput.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        dom.importHistoryInput.value = "";
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = parseImportedHistory(text, MAX_LOCAL_HISTORY);
+          if (!parsed.ok) {
+            showNotice(`履歴をインポートできませんでした: ${parsed.error}`);
+            return;
+          }
+          const merged = mergeHistories(parsed.items, getLocalHistory(), MAX_LOCAL_HISTORY);
+          writeStorageJson(LOCAL_HISTORY_STORAGE_KEY, merged);
+          await loadAndRenderHistory();
+          showNotice(`${parsed.items.length}件の練習履歴をローカル履歴へインポートしました。`);
+        } catch {
+          showNotice("履歴ファイルの読み込みに失敗しました。");
+        }
+      });
+    }
 
     // Guitar Tuner Modal events
     dom.openTunerModalBtn.addEventListener("click", () => {
@@ -3459,4 +3135,10 @@ if (typeof document !== "undefined") {
   } else {
     initApp();
   }
+}
+
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
 }

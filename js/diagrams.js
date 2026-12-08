@@ -1,0 +1,287 @@
+import { CHORDS } from "./music.js";
+import { clamp, clearElement } from "./ui-helpers.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createSvgElement(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+/**
+ * Render an inline SVG chromatic fretboard guide highlighting the target string & 4-fret span.
+ * @param {HTMLElement} container
+ * @param {number} stringNumber
+ * @param {number} startFret
+ * @param {number[]} fretNumbers
+ */
+export function renderChromaticDiagram(container, stringNumber, startFret, fretNumbers = []) {
+  clearElement(container);
+  const width = 180;
+  const height = 206;
+  const svg = createSvgElement("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    role: "img",
+    "aria-label": `${stringNumber}弦 ${startFret}〜${startFret + 3}フレット クロマチック図`,
+  });
+
+  const leftX = 34;
+  const stringGap = 22;
+  const topY = 40;
+  const fretGap = 34;
+  const numFrets = 4;
+  const rightX = leftX + stringGap * 5;
+  const bottomY = topY + fretGap * numFrets;
+
+  for (let f = 0; f <= numFrets; f += 1) {
+    const y = topY + f * fretGap;
+    const isNut = f === 0 && startFret === 1;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: leftX,
+        y1: y,
+        x2: rightX,
+        y2: y,
+        stroke: isNut ? "#f8fafc" : "#475569",
+        "stroke-width": isNut ? 5 : 1.8,
+      })
+    );
+  }
+
+  for (let s = 0; s < 6; s += 1) {
+    const x = leftX + s * stringGap;
+    const isActiveString = 6 - s === stringNumber;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: x,
+        y1: topY,
+        x2: x,
+        y2: bottomY,
+        stroke: isActiveString ? "#38bdf8" : "#64748b",
+        "stroke-width": isActiveString ? 2.8 : 1.4,
+      })
+    );
+  }
+
+  if (startFret > 1) {
+    const label = createSvgElement("text", {
+      x: 10,
+      y: topY + fretGap * 0.65,
+      fill: "#94a3b8",
+      "font-size": "12",
+      "font-weight": "700",
+    });
+    label.textContent = `${startFret}F`;
+    svg.appendChild(label);
+  }
+
+  const x = leftX + (6 - stringNumber) * stringGap;
+  fretNumbers.forEach((fNum, idx) => {
+    const rel = fNum - startFret + 1;
+    if (rel < 1 || rel > 4) return;
+    const cy = topY + (rel - 0.5) * fretGap;
+    svg.appendChild(
+      createSvgElement("circle", {
+        cx: x,
+        cy,
+        r: 9,
+        fill: "#38bdf8",
+      })
+    );
+    const txt = createSvgElement("text", {
+      x,
+      y: cy + 4,
+      fill: "#0f172a",
+      "font-size": "11",
+      "font-weight": "700",
+      "text-anchor": "middle",
+    });
+    txt.textContent = String(idx + 1);
+    svg.appendChild(txt);
+  });
+
+  container.appendChild(svg);
+}
+
+/**
+ * Render an inline SVG guitar chord fret diagram from CHORDS[chordName] using safe DOM APIs.
+ * @param {HTMLElement} container
+ * @param {string} chordName
+ * @param {boolean} [compact=false]
+ */
+export function renderFretDiagram(container, chordName, compact = false) {
+  clearElement(container);
+  const chord = CHORDS[chordName];
+  if (!chord) {
+    return;
+  }
+
+  const width = 180;
+  const height = compact ? 186 : 206;
+  const svg = createSvgElement("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    role: "img",
+    "aria-label": `${chord.name} の押さえ方`,
+  });
+
+  const leftX = 34;
+  const stringGap = 22;
+  const topY = 40;
+  const fretGap = 34;
+  const numFrets = 4;
+  const rightX = leftX + stringGap * 5;
+  const bottomY = topY + fretGap * numFrets;
+
+  for (let f = 0; f <= numFrets; f += 1) {
+    const y = topY + f * fretGap;
+    const isNut = f === 0 && chord.baseFret === 1;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: leftX,
+        y1: y,
+        x2: rightX,
+        y2: y,
+        stroke: isNut ? "#f8fafc" : "#475569",
+        "stroke-width": isNut ? 5 : 1.8,
+        "stroke-linecap": "round",
+      })
+    );
+  }
+
+  for (let s = 0; s < 6; s += 1) {
+    const x = leftX + s * stringGap;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: x,
+        y1: topY,
+        x2: x,
+        y2: bottomY,
+        stroke: "#94a3b8",
+        "stroke-width": Math.max(1.2, 2.5 - s * 0.24),
+      })
+    );
+  }
+
+  if (chord.baseFret > 1) {
+    const label = createSvgElement("text", {
+      x: 15,
+      y: topY + fretGap * 0.62,
+      fill: "#fbbf24",
+      "font-size": 13,
+      "font-weight": 800,
+      "text-anchor": "middle",
+    });
+    label.textContent = `${chord.baseFret}fr`;
+    svg.appendChild(label);
+  }
+
+  const barreStrings = [];
+  for (let s = 0; s < 6; s += 1) {
+    if (chord.frets[s] === chord.baseFret && chord.fingers[s] === 1) {
+      barreStrings.push(s);
+    }
+  }
+  const hasBarre = barreStrings.length >= 2;
+  const barreSet = new Set(hasBarre ? barreStrings : []);
+
+  if (hasBarre) {
+    const firstS = Math.min(...barreStrings);
+    const lastS = Math.max(...barreStrings);
+    const bx1 = leftX + firstS * stringGap - 9;
+    const bx2 = leftX + lastS * stringGap + 9;
+    const by = topY + fretGap * 0.5 - 9;
+    svg.appendChild(
+      createSvgElement("rect", {
+        x: bx1,
+        y: by,
+        width: bx2 - bx1,
+        height: 18,
+        rx: 9,
+        fill: "#38bdf8",
+      })
+    );
+    const barreText = createSvgElement("text", {
+      x: (bx1 + bx2) / 2,
+      y: by + 13,
+      fill: "#06131f",
+      "font-size": 11,
+      "font-weight": 900,
+      "text-anchor": "middle",
+    });
+    barreText.textContent = "1";
+    svg.appendChild(barreText);
+  }
+
+  for (let s = 0; s < 6; s += 1) {
+    const x = leftX + s * stringGap;
+    const fret = chord.frets[s];
+    const finger = chord.fingers[s];
+
+    if (fret === null || fret === undefined) {
+      const mute = createSvgElement("text", {
+        x,
+        y: 25,
+        fill: "#f43f5e",
+        "font-size": 16,
+        "font-weight": 800,
+        "text-anchor": "middle",
+      });
+      mute.textContent = "×";
+      svg.appendChild(mute);
+    } else if (fret === 0) {
+      svg.appendChild(
+        createSvgElement("circle", {
+          cx: x,
+          cy: 20,
+          r: 6,
+          fill: "none",
+          stroke: "#34d399",
+          "stroke-width": 2.2,
+        })
+      );
+    } else if (!barreSet.has(s)) {
+      const relFret = clamp(fret - chord.baseFret + 1, 1, numFrets);
+      const cy = topY + (relFret - 0.5) * fretGap;
+      svg.appendChild(
+        createSvgElement("circle", {
+          cx: x,
+          cy,
+          r: 10,
+          fill: "#38bdf8",
+          stroke: "#0c192b",
+          "stroke-width": 1.5,
+        })
+      );
+      if (finger) {
+        const fingerLabel = createSvgElement("text", {
+          x,
+          y: cy + 4,
+          fill: "#06131f",
+          "font-size": 11.5,
+          "font-weight": 900,
+          "text-anchor": "middle",
+        });
+        fingerLabel.textContent = String(finger);
+        svg.appendChild(fingerLabel);
+      }
+    }
+
+    if (!compact) {
+      const strNum = createSvgElement("text", {
+        x,
+        y: bottomY + 19,
+        fill: "#64748b",
+        "font-size": 11,
+        "font-weight": 700,
+        "text-anchor": "middle",
+      });
+      strNum.textContent = String(6 - s);
+      svg.appendChild(strNum);
+    }
+  }
+
+  container.appendChild(svg);
+}

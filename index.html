@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ギターコード＆リズム練習スタジオ</title>
+    <meta name="theme-color" content="#0b1220" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -511,10 +516,25 @@
             <h2 class="panel-title">最近の練習履歴</h2>
             <p id="history-source-note" class="panel-subtitle">ローカル保存と同期中</p>
           </div>
-          <button type="button" id="refresh-history-btn" class="btn btn-sm btn-ghost">
-            更新
-          </button>
+          <div class="history-actions">
+            <button type="button" id="export-history-btn" class="btn btn-sm btn-ghost">
+              エクスポート
+            </button>
+            <button type="button" id="import-history-btn" class="btn btn-sm btn-ghost">
+              インポート
+            </button>
+            <input
+              type="file"
+              id="import-history-input"
+              accept="application/json,.json"
+              hidden
+            />
+            <button type="button" id="refresh-history-btn" class="btn btn-sm btn-ghost">
+              更新
+            </button>
+          </div>
         </div>
+        <div id="history-stats-bar" class="history-stats-bar" aria-label="練習統計サマリー"></div>
         <div id="history-list" class="history-list"></div>
       </section>
     </div>
@@ -537,6 +557,19 @@
         </div>
 
         <div class="modal-body">
+          <div class="setting-block">
+            <div class="setting-row-between">
+              <span class="control-label">マイク許可状態</span>
+              <span id="mic-permission-badge" class="status-pill status-pill--muted">確認中</span>
+            </div>
+            <div class="inline-row" style="margin-top: 8px">
+              <button type="button" id="request-mic-permission-btn" class="btn btn-sm btn-secondary">
+                マイク許可を確認・開始
+              </button>
+            </div>
+            <p id="mic-permission-guide" class="helper-text"></p>
+          </div>
+
           <div class="setting-block">
             <span class="control-label">入力モード</span>
             <div class="segmented-control" role="radiogroup" aria-label="入力モード">

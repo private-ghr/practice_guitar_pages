@@ -1,0 +1,18 @@
+{
+  "name": "ギター練習スタジオ",
+  "short_name": "ギター練習",
+  "description": "コード・ストローク・クロマチック・童謡TAB・チューナー対応のギター練習アプリ",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
