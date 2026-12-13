@@ -293,10 +293,35 @@ export const NURSERY_CHORD_SONGS = [
     defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["C", "G", "C", "G", "C", "G", "C", "C"],
   },
+  {
+    id: "nursery-funiculi-chords",
+    name: "童謡: フニクリ・フニクラ（鬼のパンツ・PD）",
+    defaultBpm: DEFAULT_BEGINNER_BPM,
+    chords: [
+      "Am",
+      "E7",
+      "E7",
+      "Am",
+      "Am",
+      "E7",
+      "E7",
+      "Am",
+      "C",
+      "G7",
+      "G7",
+      "C",
+      "C",
+      "F",
+      "G7",
+      "C",
+    ],
+  },
 ];
 
-// Public-domain nursery rhyme single-note TAB melodies in C major (low position 0F–5F)
+// Public-domain nursery rhyme single-note TAB melodies in C major / A minor (low position 0F–5F)
 // Each note entry is [stringNumber, fret] or null (rest / sustain of preceding half note).
+const A3 = [3, 2];
+const B3 = [2, 0];
 const C4 = [2, 1];
 const D4 = [2, 3];
 const E4 = [1, 0];
@@ -366,6 +391,29 @@ export const NURSERY_TAB_SONGS = [
       [G4, E4, E4, null],
       [F4, D4, D4, null],
       [C4, E4, G4, G4],
+      [C4, null, null, null],
+    ],
+  },
+  {
+    id: "funiculi",
+    name: "フニクリ・フニクラ（鬼のパンツ・PD）",
+    defaultBpm: DEFAULT_BEGINNER_BPM,
+    bars: [
+      [E4, E4, E4, E4],
+      [F4, E4, D4, C4],
+      [B3, C4, D4, E4],
+      [C4, A3, A3, null],
+      [E4, E4, E4, E4],
+      [F4, E4, D4, C4],
+      [B3, C4, D4, E4],
+      [C4, A3, A3, null],
+      [G4, E4, G4, E4],
+      [F4, D4, B3, null],
+      [G4, F4, D4, B3],
+      [E4, C4, C4, null],
+      [G4, G4, A4, G4],
+      [F4, F4, G4, F4],
+      [E4, D4, C4, D4],
       [C4, null, null, null],
     ],
   },

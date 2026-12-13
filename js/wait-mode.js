@@ -1,25 +1,49 @@
 /**
  * Wait Mode ("待ってあげるモード") step-by-step practice controller.
- * Listens to live guitar audio and advances to the next chord or single note
- * only once the player produces the target pitch/chord accurately.
+ * Supports:
+ * - Chord mode ("step": 1 chord per bar, or "bar-strum": full strumming pattern strokes per bar)
+ * - Stroke-only mode (waits for each strum attack in the strumming pattern)
+ * - Chromatic & Nursery TAB modes (waits for each target single note pitch)
  */
 
 import { extractChroma, matchTargetChord } from "./dsp.js";
-import { buildChromaticTargets, buildTabTargets } from "./music.js";
+import {
+  STRUM_PATTERNS,
+  buildChromaticTargets,
+  buildTabTargets,
+  findStrumPattern,
+} from "./music.js";
 import { detectPitchYin, frequencyToNoteInfo } from "./tuner.js";
 
 const CHORD_HOLD_MS = 110;
 const NOTE_HOLD_MS = 80;
+const STRUM_COOLDOWN_MS = 180;
 const ADVANCE_COOLDOWN_MS = 380;
 const SAME_TARGET_COOLDOWN_MS = 460;
 
+function extractActivePatternSlots(patternId) {
+  const pattern = findStrumPattern(patternId) ?? STRUM_PATTERNS[0];
+  const active = [];
+  if (pattern && Array.isArray(pattern.slots)) {
+    for (let slotInBar = 0; slotInBar < pattern.slots.length; slotInBar += 1) {
+      const dir = pattern.slots[slotInBar];
+      if (dir === "D" || dir === "U") {
+        active.push({ slotInBar, dir });
+      }
+    }
+  }
+  return active.length > 0 ? active : [{ slotInBar: 0, dir: "D" }];
+}
+
 /**
  * Build the ordered list of Wait Mode targets for the chosen practice mode.
- * Returns an empty array for unsupported modes (e.g., "stroke").
  * @param {{
  *   practiceMode: string,
  *   chords?: string[],
  *   loops?: string|number,
+ *   patternId?: string,
+ *   strokeBars?: number,
+ *   waitStyle?: "step"|"bar-strum",
  *   chromaticPatternId?: string,
  *   chromaticStartFret?: number,
  *   tabSongId?: string,
@@ -29,6 +53,9 @@ export function buildWaitTargets({
   practiceMode,
   chords = [],
   loops = 1,
+  patternId = STRUM_PATTERNS[0].id,
+  strokeBars = 4,
+  waitStyle = "step",
   chromaticPatternId = "asc-6to1",
   chromaticStartFret = 1,
   tabSongId = "twinkle",
@@ -38,23 +65,64 @@ export function buildWaitTargets({
 
   if (practiceMode === "chord") {
     const safeChords = Array.isArray(chords) ? chords.filter(Boolean) : [];
+    const activeSlots =
+      waitStyle === "bar-strum" ? extractActivePatternSlots(patternId) : [{ slotInBar: 0, dir: "D" }];
     const out = [];
     for (let loop = 0; loop < loopCount; loop += 1) {
       for (let i = 0; i < safeChords.length; i += 1) {
         const barIndex = loop * safeChords.length + i;
+        const chordName = safeChords[i];
+        activeSlots.forEach((slotDef, strumIdx) => {
+          const isFirst = strumIdx === 0;
+          const arrow = slotDef.dir === "U" ? "↑" : "↓";
+          out.push({
+            index: out.length,
+            barIndex,
+            slotInBar: slotDef.slotInBar,
+            kind: isFirst ? "chord" : "strum",
+            direction: slotDef.dir,
+            chord: chordName,
+            label:
+              activeSlots.length > 1
+                ? `${chordName} ${arrow} (${strumIdx + 1}/${activeSlots.length})`
+                : chordName,
+            strumIndexInBar: strumIdx + 1,
+            totalStrumsInBar: activeSlots.length,
+            targetFreqHz: null,
+            targetMidi: null,
+            stringNumber: null,
+            fret: null,
+          });
+        });
+      }
+    }
+    return out;
+  }
+
+  if (practiceMode === "stroke") {
+    const activeSlots = extractActivePatternSlots(patternId);
+    const barsPerLoop = Math.max(1, Math.min(16, Math.floor(Number(strokeBars) || 4)));
+    const totalBars = barsPerLoop * loopCount;
+    const out = [];
+    for (let barIndex = 0; barIndex < totalBars; barIndex += 1) {
+      activeSlots.forEach((slotDef, strumIdx) => {
+        const arrow = slotDef.dir === "U" ? "↑" : "↓";
         out.push({
           index: out.length,
           barIndex,
-          slotInBar: 0,
-          kind: "chord",
-          chord: safeChords[i],
-          label: safeChords[i],
+          slotInBar: slotDef.slotInBar,
+          kind: "strum",
+          direction: slotDef.dir,
+          chord: `${arrow} (${strumIdx + 1}/${activeSlots.length})`,
+          label: `${arrow} ストローク (${strumIdx + 1}/${activeSlots.length})`,
+          strumIndexInBar: strumIdx + 1,
+          totalStrumsInBar: activeSlots.length,
           targetFreqHz: null,
           targetMidi: null,
           stringNumber: null,
           fret: null,
         });
-      }
+      });
     }
     return out;
   }
@@ -71,8 +139,11 @@ export function buildWaitTargets({
       barIndex: t.barIndex,
       slotInBar: t.slotInBar,
       kind: "note",
+      direction: null,
       chord: t.chord,
       label: t.chord,
+      strumIndexInBar: 1,
+      totalStrumsInBar: 1,
       targetFreqHz: t.targetFreqHz,
       targetMidi: t.targetMidi,
       stringNumber: t.stringNumber,
@@ -91,8 +162,11 @@ export function buildWaitTargets({
       barIndex: t.barIndex,
       slotInBar: t.slotInBar,
       kind: "note",
+      direction: null,
       chord: t.chord,
       label: t.chord,
+      strumIndexInBar: 1,
+      totalStrumsInBar: 1,
       targetFreqHz: t.targetFreqHz,
       targetMidi: t.targetMidi,
       stringNumber: t.stringNumber,
@@ -104,8 +178,17 @@ export function buildWaitTargets({
 }
 
 function isSameTarget(a, b) {
-  if (!a || !b || a.kind !== b.kind) {
+  if (!a || !b) {
     return false;
+  }
+  if (a.kind === "strum" && b.kind === "chord") {
+    return Boolean(a.chord) && a.chord === b.chord;
+  }
+  if (a.kind !== b.kind) {
+    return false;
+  }
+  if (a.kind === "strum") {
+    return true;
   }
   if (a.kind === "note") {
     return (
@@ -145,7 +228,7 @@ export function createWaitModeController({
   let sessionStartMs = startTimeMs;
   let cooldownUntilMs = startTimeMs;
   let requireReattack = false;
-  let prevTargetPeakRms = 0;
+  let reattackMinRms = 0;
   let lastRms = 0;
   let matchStartMs = null;
   let finished = safeTargets.length === 0;
@@ -203,11 +286,18 @@ export function createWaitModeController({
     }
 
     const nextTarget = getCurrentTarget();
+    const nextIsStrum = nextTarget?.kind === "strum";
     const sameAsPrev = isSameTarget(prev, nextTarget);
     stepStartMs = nowMs;
-    cooldownUntilMs = nowMs + (sameAsPrev ? SAME_TARGET_COOLDOWN_MS : ADVANCE_COOLDOWN_MS);
-    requireReattack = status === "CLEARED" && sameAsPrev;
-    prevTargetPeakRms = lastRms;
+    cooldownUntilMs =
+      nowMs +
+      (nextIsStrum
+        ? STRUM_COOLDOWN_MS
+        : sameAsPrev
+          ? SAME_TARGET_COOLDOWN_MS
+          : ADVANCE_COOLDOWN_MS);
+    requireReattack = status === "CLEARED" && (nextIsStrum || sameAsPrev);
+    reattackMinRms = lastRms;
 
     return {
       event: "advanced",
@@ -245,7 +335,7 @@ export function createWaitModeController({
     /**
      * Evaluate the latest mono audio window against the current Wait Mode target.
      * @param {{
-     *   samples: Float32Array,
+     *   samples: Float32Array|null,
      *   sampleRate: number,
      *   rms: number,
      *   nowMs: number,
@@ -258,27 +348,37 @@ export function createWaitModeController({
       }
 
       const safeRms = Number.isFinite(rms) ? rms : 0;
+      const isStrumTarget = target.kind === "strum";
 
-      // For consecutive identical targets (e.g., C -> C), wait until either a quiet decay or a fresh re-attack.
+      // Prevent ringing sustain from double-triggering on strums or consecutive identical targets.
       if (requireReattack) {
-        const quietThreshold = Math.max(activeNoiseGate * 0.75, prevTargetPeakRms * 0.35);
+        const quietThreshold = activeNoiseGate * 0.75;
+        const attackRatio = isStrumTarget ? 1.35 : 1.45;
+        const minRef =
+          reattackMinRms > 0 && lastRms > 0
+            ? Math.min(reattackMinRms, lastRms)
+            : Math.max(reattackMinRms, lastRms);
         const reattacked =
           nowMs >= cooldownUntilMs &&
           safeRms >= activeNoiseGate &&
-          lastRms > 0 &&
-          safeRms > lastRms * 1.45;
+          minRef > 0 &&
+          safeRms > lastRms &&
+          safeRms > minRef * attackRatio;
+
         if (safeRms < quietThreshold || reattacked) {
           requireReattack = false;
         } else {
-          if (safeRms > prevTargetPeakRms) {
-            prevTargetPeakRms = safeRms;
+          if (nowMs < cooldownUntilMs || reattackMinRms <= 0 || safeRms < reattackMinRms) {
+            reattackMinRms = safeRms;
           }
           lastRms = safeRms;
           return {
             event: "cooldown",
             target,
             detectedLabel: null,
-            guidance: `もう一度「${target.label}」を弾きましょう`,
+            guidance: isStrumTarget
+              ? `次のストローク「${target.direction === "U" ? "↑" : "↓"}」を弾きましょう`
+              : `もう一度「${target.label}」を弾きましょう`,
           };
         }
       }
@@ -287,6 +387,17 @@ export function createWaitModeController({
 
       if (nowMs < cooldownUntilMs) {
         return { event: "cooldown", target, detectedLabel: null, guidance: null };
+      }
+
+      if (isStrumTarget) {
+        if (safeRms < activeNoiseGate) {
+          return { event: "waiting", target, detectedLabel: null, guidance: null };
+        }
+        const arrow = target.direction === "U" ? "↑" : "↓";
+        return {
+          ...advanceToNext("CLEARED", nowMs, arrow),
+          detectedLabel: arrow,
+        };
       }
 
       if (!samples || samples.length < 2048 || safeRms < activeNoiseGate) {
@@ -414,7 +525,7 @@ export function createWaitModeController({
         if (!bucket) {
           bucket = {
             barIndex: b,
-            chord: step.target.label,
+            chord: step.target.chord || step.target.label,
             cleared: 0,
             total: 0,
             waitSum: 0,

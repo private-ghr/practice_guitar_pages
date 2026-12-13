@@ -300,7 +300,18 @@
             <div class="current-chord-card" id="current-chord-card">
               <div class="chord-card__meta">
                 <span class="chord-card__tag">いま弾くコード</span>
-                <span id="current-chord-bar-badge" class="chord-card__bar">1小節目</span>
+                <div class="chord-card__meta-right">
+                  <button
+                    type="button"
+                    id="fretboard-toggle-btn"
+                    class="btn btn-sm btn-ghost btn-fretboard-toggle"
+                    aria-pressed="false"
+                    title="コードや音の押さえ方（指板図）の表示をオン／オフします"
+                  >
+                    指板図: OFF
+                  </button>
+                  <span id="current-chord-bar-badge" class="chord-card__bar">1小節目</span>
+                </div>
               </div>
               <div class="current-chord-body">
                 <div class="current-chord-name-col">
@@ -313,6 +324,7 @@
                   id="current-chord-diagram"
                   class="fret-diagram-box"
                   aria-label="現在のコードの押さえ方図"
+                  hidden
                 ></div>
               </div>
             </div>
@@ -321,7 +333,7 @@
               <div class="preview-chord-card preview-chord-card--next">
                 <span class="chord-card__tag">つぎのコード</span>
                 <div id="next-chord-name" class="preview-chord-name">G</div>
-                <div id="next-chord-diagram" class="fret-diagram-mini" aria-hidden="true"></div>
+                <div id="next-chord-diagram" class="fret-diagram-mini" aria-hidden="true" hidden></div>
               </div>
               <div class="preview-chord-card preview-chord-card--after">
                 <span class="chord-card__tag">そのつぎ</span>
@@ -381,20 +393,29 @@
                 id="wait-mode-toggle-btn"
                 class="btn btn-toggle"
                 aria-pressed="false"
-                title="オンにすると指定のコード・音が弾けるまで次へ進まずに待ってくれます"
+                title="オンにすると指定のコード・音・ストロークが弾けるまで次へ進まずに待ってくれます"
               >
                 <span class="btn-icon" aria-hidden="true">⏳</span>
                 <span id="wait-mode-toggle-label">待ってあげるモード: OFF</span>
               </button>
+              <select
+                id="wait-mode-style-select"
+                class="input-select input-select--wait-style"
+                aria-label="待ってあげるモードの進み方"
+                hidden
+              >
+                <option value="bar-strum" selected>1小節ずつ（ストローク対応）</option>
+                <option value="step">1コードずつ（シンプル）</option>
+              </select>
               <button
                 type="button"
                 id="auto-record-toggle-btn"
-                class="btn btn-toggle is-active"
-                aria-pressed="true"
+                class="btn btn-toggle"
+                aria-pressed="false"
                 title="オンにすると演奏スタート時に自動で録音し、終了後にすぐ聞き返せます"
               >
                 <span class="rec-dot" aria-hidden="true"></span>
-                <span id="auto-record-toggle-label">演奏を自動録音: ON</span>
+                <span id="auto-record-toggle-label">演奏を自動録音: OFF</span>
               </button>
               <span id="stage-rec-indicator" class="rec-live-pill" hidden aria-live="polite">
                 <span class="rec-dot rec-dot--pulse" aria-hidden="true"></span>
@@ -665,7 +686,7 @@
             <span>金</span>
             <span>土</span>
           </div>
-          <div id="cal-grid" class="cal-grid" role="grid" aria-label="練習した日カレンダー"></div>
+          <div id="cal-grid" class="cal-grid" role="group" aria-label="練習した日カレンダー"></div>
 
           <div id="cal-filter-bar" class="cal-filter-bar" hidden>
             <span id="cal-filter-label" class="cal-filter-bar__label"></span>

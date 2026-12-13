@@ -33,9 +33,76 @@ export function getSessionDayKey(item) {
 }
 
 /**
+ * Return a session's practice duration in seconds.
+ * Uses recorded `durationSec` when present, or estimates from `completedBars` and `bpm`
+ * for legacy history entries saved before duration tracking was added.
+ * @param {object} item
+ * @returns {number}
+ */
+export function estimateSessionDurationSec(item) {
+  if (!item || typeof item !== "object") {
+    return 0;
+  }
+  if (Number.isFinite(item.durationSec) && item.durationSec > 0) {
+    return Math.round(item.durationSec);
+  }
+  if (
+    Number.isFinite(item.completedBars) &&
+    item.completedBars > 0 &&
+    Number.isFinite(item.bpm) &&
+    item.bpm > 0
+  ) {
+    return Math.max(1, Math.round(item.completedBars * 4 * (60 / item.bpm)));
+  }
+  return 0;
+}
+
+/**
+ * Format practice duration in seconds into a readable Japanese string (e.g., "45秒", "3分", "1時間15分").
+ * @param {number} totalSeconds
+ * @returns {string}
+ */
+export function formatPracticeTime(totalSeconds) {
+  const sec = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.round(totalSeconds) : 0;
+  if (sec === 0) {
+    return "0分";
+  }
+  if (sec < 60) {
+    return `${sec}秒`;
+  }
+  const totalMin = Math.round(sec / 60);
+  if (totalMin < 60) {
+    return `${totalMin}分`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours}時間${mins}分` : `${hours}時間`;
+}
+
+/**
+ * Format practice duration compactly for small calendar cells (e.g., "45秒", "5分", "1.2h").
+ * @param {number} totalSeconds
+ * @returns {string}
+ */
+export function formatCompactPracticeTime(totalSeconds) {
+  const sec = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.round(totalSeconds) : 0;
+  if (sec === 0) {
+    return "";
+  }
+  if (sec < 60) {
+    return `${sec}秒`;
+  }
+  const mins = Math.round(sec / 60);
+  if (mins < 60) {
+    return `${mins}分`;
+  }
+  return `${(sec / 3600).toFixed(1)}h`;
+}
+
+/**
  * Group practice history items by local calendar day ("YYYY-MM-DD").
  * @param {Array<object>} items
- * @returns {Map<string, { dayKey: string, count: number, bestScore: number|null, avgScore: number|null, items: Array<object> }>}
+ * @returns {Map<string, { dayKey: string, count: number, totalDurationSec: number, bestScore: number|null, avgScore: number|null, items: Array<object> }>}
  */
 export function groupHistoryByDay(items) {
   const byDay = new Map();
@@ -51,6 +118,7 @@ export function groupHistoryByDay(items) {
       bucket = {
         dayKey,
         count: 0,
+        totalDurationSec: 0,
         bestScore: null,
         avgScore: null,
         _scoreSum: 0,
@@ -60,6 +128,7 @@ export function groupHistoryByDay(items) {
       byDay.set(dayKey, bucket);
     }
     bucket.count += 1;
+    bucket.totalDurationSec += estimateSessionDurationSec(item);
     bucket.items.push(item);
     if (Number.isFinite(item.overallScore)) {
       bucket._scoreSum += item.overallScore;
@@ -81,7 +150,7 @@ export function groupHistoryByDay(items) {
 }
 
 /**
- * Build a Sunday-to-Saturday monthly calendar matrix populated with practice counts and intensities.
+ * Build a Sunday-to-Saturday monthly calendar matrix populated with practice time, counts, and intensities.
  * @param {number} year
  * @param {number} monthIndex - 0-based month (0 = Jan, 11 = Dec)
  * @param {Array<object>} items
@@ -101,6 +170,7 @@ export function buildCalendarMonth(year, monthIndex, items, today = new Date()) 
   const cells = [];
   let practicedDaysInMonth = 0;
   let sessionsInMonth = 0;
+  let totalDurationSecInMonth = 0;
 
   for (let i = 0; i < totalCells; i += 1) {
     const cellDate = new Date(targetYear, targetMonth, 1 - firstDow + i);
@@ -109,11 +179,23 @@ export function buildCalendarMonth(year, monthIndex, items, today = new Date()) 
     const dateKey = toLocalDayKey(cellDate);
     const bucket = byDay.get(dateKey) || null;
     const count = bucket ? bucket.count : 0;
-    const intensity = count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : 3;
+    const totalDurationSec = bucket ? bucket.totalDurationSec : 0;
+
+    let intensity = 0;
+    if (count > 0) {
+      if (totalDurationSec >= 600 || count >= 4) {
+        intensity = 3;
+      } else if (totalDurationSec >= 180 || count >= 2) {
+        intensity = 2;
+      } else {
+        intensity = 1;
+      }
+    }
 
     if (inCurrentMonth && count > 0) {
       practicedDaysInMonth += 1;
       sessionsInMonth += count;
+      totalDurationSecInMonth += totalDurationSec;
     }
 
     cells.push({
@@ -124,6 +206,7 @@ export function buildCalendarMonth(year, monthIndex, items, today = new Date()) 
       inCurrentMonth,
       isToday: dateKey === todayKey,
       count,
+      totalDurationSec,
       intensity,
       bestScore: bucket ? bucket.bestScore : null,
       items: bucket ? bucket.items : [],
@@ -136,6 +219,7 @@ export function buildCalendarMonth(year, monthIndex, items, today = new Date()) 
     label: `${targetYear}年${targetMonth + 1}月`,
     practicedDaysInMonth,
     sessionsInMonth,
+    totalDurationSecInMonth,
     cells,
   };
 }
@@ -150,6 +234,7 @@ export function computeHistoryStats(items, now = new Date()) {
     return {
       totalSessions: 0,
       practicedDays: 0,
+      totalDurationSec: 0,
       avgScore: null,
       bestScore: null,
       streakDays: 0,
@@ -159,10 +244,12 @@ export function computeHistoryStats(items, now = new Date()) {
   let scoreSum = 0;
   let scoreCount = 0;
   let bestScore = null;
+  let totalDurationSec = 0;
   const dayKeys = new Set();
 
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
+    totalDurationSec += estimateSessionDurationSec(item);
     if (Number.isFinite(item.overallScore)) {
       scoreSum += item.overallScore;
       scoreCount += 1;
@@ -189,6 +276,7 @@ export function computeHistoryStats(items, now = new Date()) {
   return {
     totalSessions: items.length,
     practicedDays: dayKeys.size,
+    totalDurationSec,
     avgScore: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : null,
     bestScore,
     streakDays,

@@ -23,6 +23,10 @@ import {
   computeHistoryStats,
   buildCalendarMonth,
   getSessionDayKey,
+  estimateSessionDurationSec,
+  formatPracticeTime,
+  formatCompactPracticeTime,
+  toLocalDayKey,
   buildHistoryExportPayload,
   parseImportedHistory,
 } from "./history-stats.js";
@@ -183,8 +187,10 @@ function initApp() {
     tunerRefClickSeq: 0,
 
     // Simple recording & playback state
-    autoRecordEnabled: savedPrefs.autoRecord !== undefined ? Boolean(savedPrefs.autoRecord) : true,
+    autoRecordEnabled: savedPrefs.autoRecord !== undefined ? Boolean(savedPrefs.autoRecord) : false,
+    showFretboard: savedPrefs.showFretboard !== undefined ? Boolean(savedPrefs.showFretboard) : false,
     waitModeEnabled: Boolean(savedPrefs.waitMode),
+    waitModeStyle: savedPrefs.waitModeStyle === "step" ? "step" : "bar-strum",
     practiceRecorder: null,
     practiceRecordingCapturing: false,
     practiceRecordingTimer: null,
@@ -265,6 +271,7 @@ function initApp() {
     countInFirstChord: document.getElementById("countin-first-chord"),
 
     currentChordBarBadge: document.getElementById("current-chord-bar-badge"),
+    fretboardToggleBtn: document.getElementById("fretboard-toggle-btn"),
     currentChordName: document.getElementById("current-chord-name"),
     currentChordHint: document.getElementById("current-chord-hint"),
     currentChordDiagram: document.getElementById("current-chord-diagram"),
@@ -285,6 +292,7 @@ function initApp() {
     waitModeSkipBtn: document.getElementById("wait-mode-skip-btn"),
     waitModeToggleBtn: document.getElementById("wait-mode-toggle-btn"),
     waitModeToggleLabel: document.getElementById("wait-mode-toggle-label"),
+    waitModeStyleSelect: document.getElementById("wait-mode-style-select"),
     autoRecordToggleBtn: document.getElementById("auto-record-toggle-btn"),
     autoRecordToggleLabel: document.getElementById("auto-record-toggle-label"),
     stageRecIndicator: document.getElementById("stage-rec-indicator"),
@@ -426,7 +434,9 @@ function initApp() {
       noiseGate: state.noiseGate,
       agyAuto: state.agyAuto,
       autoRecord: state.autoRecordEnabled,
+      showFretboard: state.showFretboard,
       waitMode: state.waitModeEnabled,
+      waitModeStyle: state.waitModeStyle,
     });
   }
 
@@ -1318,18 +1328,36 @@ function initApp() {
     syncWaitModeUI();
   }
 
+  function syncFretboardVisibilityUI() {
+    const show = Boolean(state.showFretboard);
+    if (dom.currentChordDiagram) {
+      dom.currentChordDiagram.hidden = !show;
+    }
+    if (dom.nextChordDiagram) {
+      dom.nextChordDiagram.hidden = !show;
+    }
+    if (dom.fretboardToggleBtn) {
+      dom.fretboardToggleBtn.setAttribute("aria-pressed", show ? "true" : "false");
+      dom.fretboardToggleBtn.classList.toggle("is-active", show);
+      dom.fretboardToggleBtn.textContent = show ? "指板図: ON" : "指板図: OFF";
+    }
+  }
+
   function syncWaitModeUI() {
     if (!dom.waitModeToggleBtn || !dom.waitModeToggleLabel) return;
-    const supported = state.practiceMode !== "stroke";
-    const active = supported && state.waitModeEnabled;
-    dom.waitModeToggleBtn.disabled = !supported || state.running || state.starting;
+    const active = state.waitModeEnabled;
+    dom.waitModeToggleBtn.disabled = state.running || state.starting;
     dom.waitModeToggleBtn.setAttribute("aria-pressed", active ? "true" : "false");
     dom.waitModeToggleBtn.classList.toggle("is-active", active);
-    dom.waitModeToggleLabel.textContent = !supported
-      ? "待ってあげるモード（ストローク非対応）"
-      : active
-        ? "待ってあげるモード: ON"
-        : "待ってあげるモード: OFF";
+    dom.waitModeToggleLabel.textContent = active
+      ? "待ってあげるモード: ON"
+      : "待ってあげるモード: OFF";
+
+    if (dom.waitModeStyleSelect) {
+      dom.waitModeStyleSelect.hidden = !(active && state.practiceMode === "chord");
+      dom.waitModeStyleSelect.disabled = state.running || state.starting;
+      dom.waitModeStyleSelect.value = state.waitModeStyle;
+    }
 
     if (dom.waitModeSkipBtn) {
       dom.waitModeSkipBtn.hidden = !(state.running && Boolean(state.run?.waitMode));
@@ -1373,16 +1401,23 @@ function initApp() {
   const waitRing = new Float32Array(WAIT_BUF_SIZE);
   let waitRingFilled = 0;
 
-  function updateWaitModeStage(run) {
+  function updateWaitModeStage(run, { sameBarClearedSlot = null } = {}) {
     if (!run || !run.waitController) return;
     const target = run.waitController.getCurrentTarget();
     if (!target) return;
 
     const progress = run.waitController.getProgress();
+    const barChanged = run.waitDisplayedBarIndex !== target.barIndex;
     run.currentBarIndex = target.barIndex;
-    renderTimelineGrid(target.barIndex);
-    clearTimelineSlotBadges();
-    updateChordStageForBar(target.barIndex);
+    run.waitDisplayedBarIndex = target.barIndex;
+
+    if (barChanged) {
+      renderTimelineGrid(target.barIndex);
+      clearTimelineSlotBadges();
+      updateChordStageForBar(target.barIndex);
+    } else if (Number.isInteger(sameBarClearedSlot)) {
+      setTimelineSlotBadge(sameBarClearedSlot, "PERFECT");
+    }
 
     const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
     slotEls.forEach((el, idx) => {
@@ -1402,6 +1437,17 @@ function initApp() {
         baseFret,
         target.fret >= 1 ? [target.fret] : []
       );
+    } else if (target.kind === "strum") {
+      const arrow = target.direction === "U" ? "↑ アップ" : "↓ ダウン";
+      if (run.practiceMode === "stroke") {
+        dom.currentChordName.textContent = target.direction === "U" ? "↑" : "↓";
+        dom.currentChordHint.textContent = `${arrow}（${target.strumIndexInBar}/${target.totalStrumsInBar}）をジャランと弾くと次へ進みます`;
+      } else {
+        dom.currentChordHint.textContent = `コード「${target.chord}」のまま ${arrow}（${target.strumIndexInBar}/${target.totalStrumsInBar}）を弾きましょう`;
+      }
+    } else if (target.totalStrumsInBar > 1) {
+      const arrow = target.direction === "U" ? "↑ アップ" : "↓ ダウン";
+      dom.currentChordHint.textContent = `まず「${target.chord}」を ${arrow} で鳴らしましょう（この小節 ${target.strumIndexInBar}/${target.totalStrumsInBar}）`;
     } else {
       dom.currentChordHint.textContent =
         "このコードがきれいに鳴ると自動で次へ進みます（焦らずゆっくり押さえて OK）";
@@ -1455,9 +1501,14 @@ function initApp() {
     }
 
     if (evalRes.event === "advanced") {
-      const doneLabel = evalRes.completedStep?.target?.label || "";
+      const doneTarget = evalRes.completedStep?.target;
+      const doneLabel = doneTarget?.label || "";
       const nextLabel = evalRes.nextTarget?.label || "";
-      updateWaitModeStage(run);
+      const sameBarClearedSlot =
+        doneTarget && evalRes.nextTarget && doneTarget.barIndex === evalRes.nextTarget.barIndex
+          ? doneTarget.slotInBar
+          : null;
+      updateWaitModeStage(run, { sameBarClearedSlot });
       setLiveFeedback(
         "ok",
         `OK! ${doneLabel}`,
@@ -1818,18 +1869,23 @@ function initApp() {
       setControlsDisabled(true);
       syncFreeRecordingUI();
 
-      // Wait Mode ("待ってあげるモード"): step-by-step practice waiting until target sound is played
-      if (state.waitModeEnabled && run.practiceMode !== "stroke") {
+      // Wait Mode ("待ってあげるモード"): step-by-step / 1-bar strum practice waiting until target sound is played
+      if (state.waitModeEnabled) {
         const waitTargets = buildWaitTargets({
           practiceMode: run.practiceMode,
           chords: run.chords,
           loops: run.loops,
+          patternId: run.patternId,
+          strokeBars: state.strokeBars,
+          waitStyle: state.waitModeStyle,
           chromaticPatternId: run.chromaticPatternId,
           chromaticStartFret: run.chromaticStartFret,
           tabSongId: run.tabSongId,
         });
         if (waitTargets.length > 0) {
           run.waitMode = true;
+          run.waitStyle = state.waitModeStyle;
+          run.waitDisplayedBarIndex = -1;
           run.waitLastEvalMs = 0;
           run.waitController = createWaitModeController({
             targets: waitTargets,
@@ -1844,6 +1900,7 @@ function initApp() {
           if (state.autoRecordEnabled) {
             startPracticeRecording();
             state.practiceRecordingCapturing = true;
+            updateStageRecordingIndicator();
           }
 
           syncWaitModeUI();
@@ -2116,6 +2173,15 @@ function initApp() {
     }
 
     // Prepare compact session summary payload for /api/history and /api/coach
+    const expectedDurationSec = (completedBars * run.barDurationMs) / 1000;
+    const actualElapsedSec =
+      run.sessionOriginPerfMs !== null
+        ? Math.max(0, (performance.now() - run.sessionOriginPerfMs) / 1000)
+        : expectedDurationSec;
+    const durationSec = Math.max(
+      1,
+      Math.round(actualElapsedSec > 0 ? actualElapsedSec : expectedDurationSec)
+    );
     const sessionPayload = {
       id: createSessionId(),
       timestamp: new Date().toISOString(),
@@ -2128,6 +2194,7 @@ function initApp() {
       difficulty: run.difficulty,
       loops: run.loops,
       completedBars,
+      durationSec,
       inputMode: state.inputMode,
       overallScore: scorecard.overallScore,
       rhythmScore: scorecard.rhythmScore,
@@ -2285,18 +2352,24 @@ function initApp() {
       dom.builtinCoachList.appendChild(li);
     }
 
+    const waitDurationSec = Math.max(1, Math.round(summary.totalElapsedMs / 1000));
+    const waitModeLabel =
+      run.practiceMode === "chord" && run.waitStyle === "bar-strum"
+        ? "待ってあげるモード（1小節）"
+        : "待ってあげるモード";
     const sessionPayload = {
       id: createSessionId(),
       timestamp: new Date().toISOString(),
       progressionId: run.progressionId,
-      progressionName: `${run.progressionName}（待機モード）`,
+      progressionName: run.progressionName,
       chords: run.chords,
       bpm: run.bpm,
       patternId: run.patternId,
-      patternName: "待ってあげるモード",
+      patternName: waitModeLabel,
       difficulty: run.difficulty,
       loops: run.loops,
       completedBars: summary.bars.length,
+      durationSec: waitDurationSec,
       inputMode: state.inputMode,
       waitMode: true,
       overallScore: summary.overallScore,
@@ -2896,6 +2969,7 @@ function initApp() {
     }
     dom.historyStatsBar.hidden = false;
     const chips = [
+      { label: "合計練習時間", value: formatPracticeTime(stats.totalDurationSec) },
       { label: "練習した日数", value: `${stats.practicedDays}日` },
       { label: "総練習回数", value: `${stats.totalSessions}回` },
       { label: "連続練習", value: `${stats.streakDays}日` },
@@ -2931,7 +3005,9 @@ function initApp() {
     if (dom.calMonthSummary) {
       dom.calMonthSummary.textContent =
         cal.practicedDaysInMonth > 0
-          ? `この月 ${cal.practicedDaysInMonth}日練習・計${cal.sessionsInMonth}回`
+          ? `この月 ${cal.practicedDaysInMonth}日練習・合計 ${formatPracticeTime(
+              cal.totalDurationSecInMonth
+            )}（${cal.sessionsInMonth}回）`
           : "この月の練習記録はまだありません";
     }
 
@@ -2943,15 +3019,15 @@ function initApp() {
       if (!cell.inCurrentMonth) btn.classList.add("cal-day--outside");
       if (cell.isToday) btn.classList.add("cal-day--today");
       if (state.calendarSelectedDay === cell.dateKey) btn.classList.add("cal-day--selected");
-      btn.setAttribute("role", "gridcell");
       btn.setAttribute(
         "aria-pressed",
         state.calendarSelectedDay === cell.dateKey ? "true" : "false"
       );
       const scoreSuffix = cell.bestScore !== null ? ` / 最高 ${cell.bestScore}点` : "";
+      const timeLabel = formatPracticeTime(cell.totalDurationSec);
       btn.title =
         cell.count > 0
-          ? `${cell.dateKey}: ${cell.count}回練習${scoreSuffix}`
+          ? `${cell.dateKey}: ${timeLabel}（${cell.count}回${scoreSuffix}）`
           : `${cell.dateKey}: 練習記録なし`;
 
       const num = document.createElement("span");
@@ -2960,6 +3036,12 @@ function initApp() {
       btn.appendChild(num);
 
       if (cell.count > 0) {
+        const timeEl = document.createElement("span");
+        timeEl.className = "cal-day__time";
+        timeEl.textContent =
+          cell.totalDurationSec > 0 ? formatCompactPracticeTime(cell.totalDurationSec) : "<1分";
+        btn.appendChild(timeEl);
+
         const badge = document.createElement("span");
         badge.className = "cal-day__count";
         badge.textContent = `${cell.count}回`;
@@ -2989,8 +3071,15 @@ function initApp() {
     if (selectedDay) {
       visible = allItems.filter((item) => getSessionDayKey(item) === selectedDay);
       if (dom.calFilterBar && dom.calFilterLabel) {
+        const dayDurationSec = visible.reduce(
+          (sum, item) => sum + estimateSessionDurationSec(item),
+          0
+        );
         dom.calFilterBar.hidden = false;
-        dom.calFilterLabel.textContent = `📅 ${selectedDay.replace(/-/g, "/")} の練習記録（${visible.length}件）`;
+        dom.calFilterLabel.textContent = `📅 ${selectedDay.replace(
+          /-/g,
+          "/"
+        )} の練習記録（合計 ${formatPracticeTime(dayDurationSec)}・${visible.length}回）`;
       }
     } else {
       visible = allItems.slice(0, MAX_VISIBLE_HISTORY_ROWS);
@@ -3027,8 +3116,12 @@ function initApp() {
       const meta = document.createElement("span");
       meta.className = "history-item__meta";
       const parts = [];
+      const itemDurationSec = estimateSessionDurationSec(item);
+      if (itemDurationSec > 0) {
+        parts.push(formatPracticeTime(itemDurationSec));
+      }
       if (item.waitMode) {
-        parts.push("待ってあげるモード");
+        parts.push(item.patternName || "待ってあげるモード");
         if (Number.isFinite(item.matchedCount) && Number.isFinite(item.totalTargets)) {
           parts.push(`${item.matchedCount}/${item.totalTargets} クリア`);
         }
@@ -4030,7 +4123,7 @@ function initApp() {
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        const day = new Date().toISOString().slice(0, 10);
+        const day = toLocalDayKey(new Date());
         a.href = url;
         a.download = `guitar-practice-history-${day}.json`;
         document.body.appendChild(a);
@@ -4118,11 +4211,29 @@ function initApp() {
       });
     }
 
-    // Wait Mode toggle & skip events
+    // Fretboard diagram visibility toggle
+    if (dom.fretboardToggleBtn) {
+      dom.fretboardToggleBtn.addEventListener("click", () => {
+        state.showFretboard = !state.showFretboard;
+        persistPrefs();
+        syncFretboardVisibilityUI();
+      });
+    }
+
+    // Wait Mode toggle, style & skip events
     if (dom.waitModeToggleBtn) {
       dom.waitModeToggleBtn.addEventListener("click", () => {
-        if (state.running || state.starting || state.practiceMode === "stroke") return;
+        if (state.running || state.starting) return;
         state.waitModeEnabled = !state.waitModeEnabled;
+        persistPrefs();
+        syncWaitModeUI();
+      });
+    }
+
+    if (dom.waitModeStyleSelect) {
+      dom.waitModeStyleSelect.addEventListener("change", () => {
+        if (state.running || state.starting) return;
+        state.waitModeStyle = dom.waitModeStyleSelect.value === "step" ? "step" : "bar-strum";
         persistPrefs();
         syncWaitModeUI();
       });
@@ -4328,6 +4439,7 @@ function initApp() {
   syncAudioControlsUI();
   syncAutoRecordUI();
   syncFreeRecordingUI();
+  syncFretboardVisibilityUI();
   syncWaitModeUI();
   renderTimelineGrid();
   updateChordStageForBar(0);
