@@ -369,6 +369,25 @@
               </button>
               <button
                 type="button"
+                id="wait-mode-skip-btn"
+                class="btn btn-secondary"
+                hidden
+                title="今のコード／音をスキップして次へ進みます"
+              >
+                スキップ →
+              </button>
+              <button
+                type="button"
+                id="wait-mode-toggle-btn"
+                class="btn btn-toggle"
+                aria-pressed="false"
+                title="オンにすると指定のコード・音が弾けるまで次へ進まずに待ってくれます"
+              >
+                <span class="btn-icon" aria-hidden="true">⏳</span>
+                <span id="wait-mode-toggle-label">待ってあげるモード: OFF</span>
+              </button>
+              <button
+                type="button"
                 id="auto-record-toggle-btn"
                 class="btn btn-toggle is-active"
                 aria-pressed="true"
@@ -582,19 +601,19 @@
         <div id="recordings-list" class="recordings-list"></div>
       </section>
 
-      <!-- Recent Practice History -->
-      <section class="panel history-panel" aria-label="最近の練習履歴">
+      <!-- Recent Practice History & Practice Calendar -->
+      <section class="panel history-panel" aria-label="練習カレンダーと履歴">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">最近の練習履歴</h2>
+            <h2 class="panel-title">練習カレンダー＆履歴</h2>
             <p id="history-source-note" class="panel-subtitle">ローカル保存と同期中</p>
           </div>
           <div class="history-actions">
-            <button type="button" id="export-history-btn" class="btn btn-sm btn-ghost">
-              エクスポート
+            <button type="button" id="export-history-btn" class="btn btn-sm btn-secondary">
+              JSON書き出し
             </button>
-            <button type="button" id="import-history-btn" class="btn btn-sm btn-ghost">
-              インポート
+            <button type="button" id="import-history-btn" class="btn btn-sm btn-secondary">
+              JSON読み込み
             </button>
             <input
               type="file"
@@ -608,6 +627,54 @@
           </div>
         </div>
         <div id="history-stats-bar" class="history-stats-bar" aria-label="練習統計サマリー"></div>
+
+        <!-- Monthly Practice Calendar -->
+        <div id="practice-calendar-section" class="practice-calendar">
+          <div class="cal-header">
+            <div class="cal-nav">
+              <button type="button" id="cal-prev-btn" class="btn btn-sm btn-ghost" aria-label="前の月">
+                ◀ 前月
+              </button>
+              <strong id="cal-month-label" class="cal-month-label">2026年12月</strong>
+              <button type="button" id="cal-next-btn" class="btn btn-sm btn-ghost" aria-label="次の月">
+                翌月 ▶
+              </button>
+              <button type="button" id="cal-today-btn" class="btn btn-sm btn-ghost">
+                今月
+              </button>
+            </div>
+            <div class="cal-header-right">
+              <span id="cal-month-summary" class="cal-month-summary">今月 0日練習</span>
+              <div class="cal-legend" aria-hidden="true">
+                <span>少</span>
+                <span class="cal-legend__swatch cal-legend__swatch--0"></span>
+                <span class="cal-legend__swatch cal-legend__swatch--1"></span>
+                <span class="cal-legend__swatch cal-legend__swatch--2"></span>
+                <span class="cal-legend__swatch cal-legend__swatch--3"></span>
+                <span>多</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="cal-weekdays" aria-hidden="true">
+            <span>日</span>
+            <span>月</span>
+            <span>火</span>
+            <span>水</span>
+            <span>木</span>
+            <span>金</span>
+            <span>土</span>
+          </div>
+          <div id="cal-grid" class="cal-grid" role="grid" aria-label="練習した日カレンダー"></div>
+
+          <div id="cal-filter-bar" class="cal-filter-bar" hidden>
+            <span id="cal-filter-label" class="cal-filter-bar__label"></span>
+            <button type="button" id="cal-clear-filter-btn" class="btn btn-sm btn-ghost">
+              すべて表示に戻す
+            </button>
+          </div>
+        </div>
+
         <div id="history-list" class="history-list"></div>
       </section>
     </div>

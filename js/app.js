@@ -21,9 +21,12 @@ import {
 import { GuitarAudioEngine } from "./audio-engine.js";
 import {
   computeHistoryStats,
+  buildCalendarMonth,
+  getSessionDayKey,
   buildHistoryExportPayload,
   parseImportedHistory,
 } from "./history-stats.js";
+import { buildWaitTargets, createWaitModeController } from "./wait-mode.js";
 import { rmsToDbfs, rmsToMeterPercent } from "./dsp.js";
 import { renderChromaticDiagram, renderFretDiagram } from "./diagrams.js";
 import {
@@ -76,7 +79,8 @@ import {
 const PREFS_STORAGE_KEY = "guitar_practice_prefs_v1";
 const DEVICE_LATENCY_STORAGE_KEY = "guitar_practice_device_latency_v1";
 const LOCAL_HISTORY_STORAGE_KEY = "guitar_practice_history_v1";
-const MAX_LOCAL_HISTORY = 30;
+const MAX_LOCAL_HISTORY = 300;
+const MAX_VISIBLE_HISTORY_ROWS = 30;
 
 export function normalizeBpm(nextBpm) {
   return clamp(Math.round(Number(nextBpm) || DEFAULT_BEGINNER_BPM), 40, 160);
@@ -180,6 +184,7 @@ function initApp() {
 
     // Simple recording & playback state
     autoRecordEnabled: savedPrefs.autoRecord !== undefined ? Boolean(savedPrefs.autoRecord) : true,
+    waitModeEnabled: Boolean(savedPrefs.waitMode),
     practiceRecorder: null,
     practiceRecordingCapturing: false,
     practiceRecordingTimer: null,
@@ -191,6 +196,13 @@ function initApp() {
     recordingObjectUrls: [],
     scorecardRecording: null,
     scorecardAudioUrl: null,
+
+    // Practice history & calendar state
+    historyItems: [],
+    historySourceLabel: "ローカル保存",
+    calendarYear: new Date().getFullYear(),
+    calendarMonth: new Date().getMonth(),
+    calendarSelectedDay: null,
   };
 
   // DOM References
@@ -270,6 +282,9 @@ function initApp() {
     liveFeedbackBadge: document.getElementById("live-feedback-badge"),
     liveFeedbackText: document.getElementById("live-feedback-text"),
     startStopBtn: document.getElementById("start-stop-btn"),
+    waitModeSkipBtn: document.getElementById("wait-mode-skip-btn"),
+    waitModeToggleBtn: document.getElementById("wait-mode-toggle-btn"),
+    waitModeToggleLabel: document.getElementById("wait-mode-toggle-label"),
     autoRecordToggleBtn: document.getElementById("auto-record-toggle-btn"),
     autoRecordToggleLabel: document.getElementById("auto-record-toggle-label"),
     stageRecIndicator: document.getElementById("stage-rec-indicator"),
@@ -326,6 +341,15 @@ function initApp() {
     importHistoryBtn: document.getElementById("import-history-btn"),
     importHistoryInput: document.getElementById("import-history-input"),
     refreshHistoryBtn: document.getElementById("refresh-history-btn"),
+    calPrevBtn: document.getElementById("cal-prev-btn"),
+    calNextBtn: document.getElementById("cal-next-btn"),
+    calTodayBtn: document.getElementById("cal-today-btn"),
+    calMonthLabel: document.getElementById("cal-month-label"),
+    calMonthSummary: document.getElementById("cal-month-summary"),
+    calGrid: document.getElementById("cal-grid"),
+    calFilterBar: document.getElementById("cal-filter-bar"),
+    calFilterLabel: document.getElementById("cal-filter-label"),
+    calClearFilterBtn: document.getElementById("cal-clear-filter-btn"),
 
     audioModalBackdrop: document.getElementById("audio-modal-backdrop"),
     closeAudioModalBtn: document.getElementById("close-audio-modal-btn"),
@@ -402,6 +426,7 @@ function initApp() {
       noiseGate: state.noiseGate,
       agyAuto: state.agyAuto,
       autoRecord: state.autoRecordEnabled,
+      waitMode: state.waitModeEnabled,
     });
   }
 
@@ -948,6 +973,7 @@ function initApp() {
     populateSelectors();
     renderTimelineGrid();
     updateChordStageForBar(0);
+    syncWaitModeUI();
   }
 
   function renderProgressionStrip(activeBarIndex = 0) {
@@ -1289,6 +1315,25 @@ function initApp() {
     dom.patternSelect.disabled = disabled;
     dom.loopSelect.disabled = disabled;
     dom.difficultySelect.disabled = disabled;
+    syncWaitModeUI();
+  }
+
+  function syncWaitModeUI() {
+    if (!dom.waitModeToggleBtn || !dom.waitModeToggleLabel) return;
+    const supported = state.practiceMode !== "stroke";
+    const active = supported && state.waitModeEnabled;
+    dom.waitModeToggleBtn.disabled = !supported || state.running || state.starting;
+    dom.waitModeToggleBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    dom.waitModeToggleBtn.classList.toggle("is-active", active);
+    dom.waitModeToggleLabel.textContent = !supported
+      ? "待ってあげるモード（ストローク非対応）"
+      : active
+        ? "待ってあげるモード: ON"
+        : "待ってあげるモード: OFF";
+
+    if (dom.waitModeSkipBtn) {
+      dom.waitModeSkipBtn.hidden = !(state.running && Boolean(state.run?.waitMode));
+    }
   }
 
   function resetStageToIdle() {
@@ -1307,6 +1352,7 @@ function initApp() {
     clearTimelineSlotBadges();
     setControlsDisabled(false);
     syncFreeRecordingUI();
+    syncWaitModeUI();
 
     dom.startStopBtn.textContent = "演奏スタート";
     dom.startStopBtn.classList.remove("btn-stop");
@@ -1322,6 +1368,118 @@ function initApp() {
   const chromaticRing = new Float32Array(CHROMATIC_BUF_SIZE);
   let chromaticRingFilled = 0;
   let chromaticSampleRate = 48000;
+
+  const WAIT_BUF_SIZE = 4096;
+  const waitRing = new Float32Array(WAIT_BUF_SIZE);
+  let waitRingFilled = 0;
+
+  function updateWaitModeStage(run) {
+    if (!run || !run.waitController) return;
+    const target = run.waitController.getCurrentTarget();
+    if (!target) return;
+
+    const progress = run.waitController.getProgress();
+    run.currentBarIndex = target.barIndex;
+    renderTimelineGrid(target.barIndex);
+    clearTimelineSlotBadges();
+    updateChordStageForBar(target.barIndex);
+
+    const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
+    slotEls.forEach((el, idx) => {
+      el.classList.toggle("is-current-slot", idx === target.slotInBar);
+    });
+
+    if (target.kind === "note") {
+      dom.currentChordName.textContent = target.label;
+      dom.currentChordHint.textContent =
+        target.fret === 0
+          ? `${target.stringNumber}弦の開放弦（0フレット）を鳴らすと自動で次へ進みます`
+          : `${target.stringNumber}弦 ${target.fret}フレットを鳴らすと自動で次へ進みます`;
+      const baseFret = target.fret > 4 ? target.fret - 1 : 1;
+      renderChromaticDiagram(
+        dom.currentChordDiagram,
+        target.stringNumber,
+        baseFret,
+        target.fret >= 1 ? [target.fret] : []
+      );
+    } else {
+      dom.currentChordHint.textContent =
+        "このコードがきれいに鳴ると自動で次へ進みます（焦らずゆっくり押さえて OK）";
+    }
+
+    dom.barProgressLabel.textContent = progress.totalSteps
+      ? `待ってあげるモード: ${progress.currentStepNumber} / ${progress.totalSteps}`
+      : `待ってあげるモード: ${progress.currentStepNumber} ステップ目（無限）`;
+  }
+
+  function completeWaitModeRun(run, nowMs) {
+    if (!run || !run.waitController) return;
+    const summary = run.waitController.getSummary(nowMs);
+    const recordingData = finishPracticeRecording();
+    resetStageToIdle();
+    finalizeWaitModeScorecard(run, summary, recordingData);
+  }
+
+  function handleWaitModeFrame({ samples, rms, sampleRate }) {
+    const run = state.run;
+    if (!state.running || !run || !run.waitMode || !run.waitController) {
+      return;
+    }
+
+    const n = samples.length;
+    if (n >= WAIT_BUF_SIZE) {
+      waitRing.set(samples.subarray(n - WAIT_BUF_SIZE));
+      waitRingFilled = WAIT_BUF_SIZE;
+    } else {
+      waitRing.copyWithin(0, n);
+      waitRing.set(samples, WAIT_BUF_SIZE - n);
+      waitRingFilled = Math.min(WAIT_BUF_SIZE, waitRingFilled + n);
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - run.waitLastEvalMs < 40) {
+      return;
+    }
+    run.waitLastEvalMs = nowMs;
+
+    const evalRes = run.waitController.processAudio({
+      samples: waitRingFilled >= 2048 ? waitRing : null,
+      sampleRate: sampleRate || 48000,
+      rms,
+      nowMs,
+    });
+
+    if (evalRes.event === "completed") {
+      completeWaitModeRun(run, nowMs);
+      return;
+    }
+
+    if (evalRes.event === "advanced") {
+      const doneLabel = evalRes.completedStep?.target?.label || "";
+      const nextLabel = evalRes.nextTarget?.label || "";
+      updateWaitModeStage(run);
+      setLiveFeedback(
+        "ok",
+        `OK! ${doneLabel}`,
+        `ナイス！次は「${nextLabel}」を弾きましょう`
+      );
+      return;
+    }
+
+    if (evalRes.event === "matching") {
+      setLiveFeedback("ok", "確認中...", evalRes.guidance || "いい音です！");
+      return;
+    }
+
+    if (evalRes.event === "mismatch" && evalRes.guidance) {
+      setLiveFeedback("close", `検出: ${evalRes.detectedLabel || "?"}`, evalRes.guidance);
+      return;
+    }
+
+    if (evalRes.event === "cooldown" && evalRes.guidance) {
+      setLiveFeedback("idle", "もう一度", evalRes.guidance);
+    }
+  }
 
   function handleChromaticFrame({ samples, sampleRate }) {
     if (
@@ -1660,6 +1818,53 @@ function initApp() {
       setControlsDisabled(true);
       syncFreeRecordingUI();
 
+      // Wait Mode ("待ってあげるモード"): step-by-step practice waiting until target sound is played
+      if (state.waitModeEnabled && run.practiceMode !== "stroke") {
+        const waitTargets = buildWaitTargets({
+          practiceMode: run.practiceMode,
+          chords: run.chords,
+          loops: run.loops,
+          chromaticPatternId: run.chromaticPatternId,
+          chromaticStartFret: run.chromaticStartFret,
+          tabSongId: run.tabSongId,
+        });
+        if (waitTargets.length > 0) {
+          run.waitMode = true;
+          run.waitLastEvalMs = 0;
+          run.waitController = createWaitModeController({
+            targets: waitTargets,
+            difficulty: run.difficulty,
+            infiniteLoop: run.infiniteLoop,
+            noiseGate: state.noiseGate,
+            startTimeMs: performance.now(),
+          });
+          waitRing.fill(0);
+          waitRingFilled = 0;
+
+          if (state.autoRecordEnabled) {
+            startPracticeRecording();
+            state.practiceRecordingCapturing = true;
+          }
+
+          syncWaitModeUI();
+          dom.startStopBtn.textContent = run.infiniteLoop ? "終了して記録する" : "練習を終了";
+          dom.startStopBtn.classList.remove("btn-start");
+          dom.startStopBtn.classList.add("btn-stop");
+          dom.countInOverlay.hidden = true;
+
+          updateWaitModeStage(run);
+          const firstTarget = run.waitController.getCurrentTarget();
+          setLiveFeedback(
+            "idle",
+            "待ってあげるモード",
+            `「${firstTarget?.label || ""}」を弾くと自動で次へ進みます（焦らずゆっくり OK）`
+          );
+
+          engine.setFrameListener(handleWaitModeFrame);
+          return;
+        }
+      }
+
       if (state.autoRecordEnabled) {
         startPracticeRecording();
       }
@@ -1758,6 +1963,21 @@ function initApp() {
     engine.stopSession();
     if (!run) {
       resetStageToIdle();
+      return;
+    }
+
+    if (run.waitMode && run.waitController) {
+      const progress = run.waitController.getProgress();
+      if (progress.clearedCount + progress.skippedCount >= 1) {
+        completeWaitModeRun(run, performance.now());
+        return;
+      }
+      resetStageToIdle();
+      setLiveFeedback(
+        "idle",
+        "停止",
+        "待ってあげるモードを終了しました。準備ができたら再度スタートしてください。"
+      );
       return;
     }
 
@@ -1989,6 +2209,158 @@ function initApp() {
     } else if (!state.health.ok) {
       dom.agyStatusText.textContent = "静的Web版（内蔵コーチで動作中）";
     }
+  }
+
+  function finalizeWaitModeScorecard(run, summary, recordingData = null) {
+    state.lastScorecard = null;
+    dom.scorecardSection.hidden = false;
+
+    const diffLabel = run.difficulty === "easy" ? "やさしめ" : "ふつう";
+    dom.scorecardSubtitle.textContent = `${run.progressionName} / 待ってあげるモード（${diffLabel}）/ ${summary.clearedCount}クリア・${summary.skippedCount}スキップ`;
+
+    const rank = computeRank(summary.overallScore);
+    dom.scorecardRank.textContent = rank;
+    dom.scoreOverallValue.textContent = String(summary.overallScore);
+    const angle = clamp(Math.round((summary.overallScore / 100) * 360), 0, 360);
+    const ringColor =
+      summary.overallScore >= 80
+        ? "#22c55e"
+        : summary.overallScore >= 60
+          ? "#38bdf8"
+          : "#f59e0b";
+    dom.scoreRing.style.background = `conic-gradient(${ringColor} ${angle}deg, rgba(148, 163, 184, 0.16) ${angle}deg)`;
+
+    dom.scoreRhythmValue.textContent = "待ってあげるモード";
+    dom.scoreRhythmBar.style.width = `${summary.overallScore}%`;
+    dom.scoreChordValue.textContent = `${summary.overallScore}%`;
+    dom.scoreChordBar.style.width = `${summary.overallScore}%`;
+
+    dom.metricAvgOffset.textContent =
+      summary.clearedCount > 0 ? `平均 ${(summary.avgWaitMs / 1000).toFixed(1)}秒` : "クリアなし";
+    dom.metricHitMiss.textContent = `${summary.clearedCount}/${summary.totalCount}（スキップ ${summary.skippedCount}）`;
+    dom.metricExtraStrums.textContent = `合計 ${Math.max(1, Math.round(summary.totalElapsedMs / 1000))}秒`;
+
+    clearElement(dom.barHeatmap);
+    for (const bar of summary.bars) {
+      const cell = document.createElement("div");
+      const cls =
+        bar.grade === "○"
+          ? "heat-cell--good"
+          : bar.grade === "△"
+            ? "heat-cell--warn"
+            : "heat-cell--bad";
+      cell.className = `heat-cell ${cls}`;
+      const waitTitle =
+        bar.avgOffsetMs !== null
+          ? `平均 ${(bar.avgOffsetMs / 1000).toFixed(1)}秒`
+          : "スキップ";
+      cell.title = `${bar.barIndex + 1}小節目 ${bar.chord} / クリア率 ${bar.score}% / ${waitTitle}`;
+
+      const barEl = document.createElement("span");
+      barEl.className = "heat-cell__bar";
+      barEl.textContent = `${bar.barIndex + 1}小節`;
+
+      const chordEl = document.createElement("span");
+      chordEl.className = "heat-cell__chord";
+      chordEl.textContent = bar.chord;
+
+      const gradeEl = document.createElement("span");
+      gradeEl.className = "heat-cell__grade";
+      gradeEl.textContent = bar.grade;
+
+      const scoreEl = document.createElement("span");
+      scoreEl.className = "heat-cell__score";
+      scoreEl.textContent = waitTitle;
+
+      cell.append(barEl, chordEl, gradeEl, scoreEl);
+      dom.barHeatmap.appendChild(cell);
+    }
+
+    dom.drillWeakestBtn.hidden = true;
+
+    clearElement(dom.builtinCoachList);
+    for (const tip of summary.advice) {
+      const li = document.createElement("li");
+      li.textContent = tip;
+      dom.builtinCoachList.appendChild(li);
+    }
+
+    const sessionPayload = {
+      id: createSessionId(),
+      timestamp: new Date().toISOString(),
+      progressionId: run.progressionId,
+      progressionName: `${run.progressionName}（待機モード）`,
+      chords: run.chords,
+      bpm: run.bpm,
+      patternId: run.patternId,
+      patternName: "待ってあげるモード",
+      difficulty: run.difficulty,
+      loops: run.loops,
+      completedBars: summary.bars.length,
+      inputMode: state.inputMode,
+      waitMode: true,
+      overallScore: summary.overallScore,
+      rhythmScore: summary.overallScore,
+      chordScore: summary.overallScore,
+      avgOffsetMs: summary.avgWaitMs,
+      matchedCount: summary.clearedCount,
+      totalTargets: summary.totalCount,
+      missCount: summary.skippedCount,
+      extraStrumCount: 0,
+      weakestTransition: null,
+      bars: summary.bars.slice(0, 32),
+    };
+    state.lastSessionPayload = sessionPayload;
+
+    state.agyRequestSeq += 1;
+    state.agyBusy = false;
+    dom.agyLoading.hidden = true;
+    dom.askAgyBtn.disabled = false;
+    dom.agyQuestionSubmit.disabled = false;
+    clearElement(dom.agyThread);
+    dom.agyErrorBox.hidden = true;
+    dom.agyErrorBox.textContent = "";
+    dom.agyStatusText.textContent = "";
+
+    appendLocalHistory(sessionPayload);
+    saveSession(sessionPayload).then(() => {
+      loadAndRenderHistory();
+    });
+    renderHistoryItems(getLocalHistory(), "ローカル保存");
+
+    if (recordingData && recordingData.wavBytes) {
+      const recEntry = {
+        id: `rec-${sessionPayload.id}`,
+        createdAt: sessionPayload.timestamp,
+        title: `${run.progressionName}（待機モード / ${summary.clearedCount}/${summary.totalCount}クリア）`,
+        source: "practice",
+        practiceMode: run.practiceMode,
+        bpm: null,
+        score: summary.overallScore,
+        durationSec: recordingData.durationSec,
+        sampleRate: recordingData.sampleRate,
+        sizeBytes: recordingData.sizeBytes,
+        wavBytes: recordingData.wavBytes,
+        truncated: recordingData.truncated,
+      };
+      renderScorecardRecording(recEntry);
+      recordingStore
+        .save(recEntry)
+        .then(() => loadAndRenderRecordings())
+        .catch(() => {
+          showNotice("録音のブラウザ保存に失敗しました（この画面上での再生・WAV保存は可能です）。");
+        });
+    } else {
+      clearScorecardRecording();
+    }
+
+    setLiveFeedback(
+      summary.overallScore >= 80 ? "ok" : "idle",
+      `完了 ${summary.clearedCount}/${summary.totalCount}`,
+      "待ってあげるモードを完了しました！練習カレンダーと履歴に記録されました。"
+    );
+
+    dom.scorecardSection.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function appendCoachMessage(role, text) {
@@ -2524,6 +2896,7 @@ function initApp() {
     }
     dom.historyStatsBar.hidden = false;
     const chips = [
+      { label: "練習した日数", value: `${stats.practicedDays}日` },
       { label: "総練習回数", value: `${stats.totalSessions}回` },
       { label: "連続練習", value: `${stats.streakDays}日` },
       {
@@ -2549,20 +2922,96 @@ function initApp() {
     }
   }
 
-  function renderHistoryItems(items, sourceLabel) {
-    dom.historySourceNote.textContent = sourceLabel;
-    renderHistoryStats(items);
+  function renderPracticeCalendar(items) {
+    if (!dom.calGrid) return;
+    const cal = buildCalendarMonth(state.calendarYear, state.calendarMonth, items, new Date());
+    if (dom.calMonthLabel) {
+      dom.calMonthLabel.textContent = cal.label;
+    }
+    if (dom.calMonthSummary) {
+      dom.calMonthSummary.textContent =
+        cal.practicedDaysInMonth > 0
+          ? `この月 ${cal.practicedDaysInMonth}日練習・計${cal.sessionsInMonth}回`
+          : "この月の練習記録はまだありません";
+    }
+
+    clearElement(dom.calGrid);
+    for (const cell of cal.cells) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cal-day cal-day--level-${cell.intensity}`;
+      if (!cell.inCurrentMonth) btn.classList.add("cal-day--outside");
+      if (cell.isToday) btn.classList.add("cal-day--today");
+      if (state.calendarSelectedDay === cell.dateKey) btn.classList.add("cal-day--selected");
+      btn.setAttribute("role", "gridcell");
+      btn.setAttribute(
+        "aria-pressed",
+        state.calendarSelectedDay === cell.dateKey ? "true" : "false"
+      );
+      const scoreSuffix = cell.bestScore !== null ? ` / 最高 ${cell.bestScore}点` : "";
+      btn.title =
+        cell.count > 0
+          ? `${cell.dateKey}: ${cell.count}回練習${scoreSuffix}`
+          : `${cell.dateKey}: 練習記録なし`;
+
+      const num = document.createElement("span");
+      num.className = "cal-day__num";
+      num.textContent = String(cell.day);
+      btn.appendChild(num);
+
+      if (cell.count > 0) {
+        const badge = document.createElement("span");
+        badge.className = "cal-day__count";
+        badge.textContent = `${cell.count}回`;
+        btn.appendChild(badge);
+      }
+
+      btn.addEventListener("click", () => {
+        if (!cell.inCurrentMonth) {
+          state.calendarYear = cell.year;
+          state.calendarMonth = cell.monthIndex;
+        }
+        state.calendarSelectedDay =
+          state.calendarSelectedDay === cell.dateKey ? null : cell.dateKey;
+        renderPracticeCalendar(state.historyItems);
+        renderFilteredHistoryList();
+      });
+
+      dom.calGrid.appendChild(btn);
+    }
+  }
+
+  function renderFilteredHistoryList() {
+    const allItems = state.historyItems;
+    const selectedDay = state.calendarSelectedDay;
+    let visible = allItems;
+
+    if (selectedDay) {
+      visible = allItems.filter((item) => getSessionDayKey(item) === selectedDay);
+      if (dom.calFilterBar && dom.calFilterLabel) {
+        dom.calFilterBar.hidden = false;
+        dom.calFilterLabel.textContent = `📅 ${selectedDay.replace(/-/g, "/")} の練習記録（${visible.length}件）`;
+      }
+    } else {
+      visible = allItems.slice(0, MAX_VISIBLE_HISTORY_ROWS);
+      if (dom.calFilterBar) {
+        dom.calFilterBar.hidden = true;
+      }
+    }
+
     clearElement(dom.historyList);
 
-    if (!items || items.length === 0) {
+    if (!visible || visible.length === 0) {
       const empty = document.createElement("p");
       empty.className = "history-empty";
-      empty.textContent = "まだ練習履歴がありません。1回演奏を完了するとここに記録されます。";
+      empty.textContent = selectedDay
+        ? `${selectedDay.replace(/-/g, "/")} の練習記録はありません。`
+        : "まだ練習履歴がありません。1回演奏を完了するとここに記録され、カレンダーにも色が付きます。";
       dom.historyList.appendChild(empty);
       return;
     }
 
-    for (const item of items) {
+    for (const item of visible) {
       const row = document.createElement("div");
       row.className = "history-item";
 
@@ -2578,13 +3027,20 @@ function initApp() {
       const meta = document.createElement("span");
       meta.className = "history-item__meta";
       const parts = [];
-      if (Number.isFinite(item.bpm)) parts.push(`BPM ${item.bpm}`);
-      if (item.patternName) parts.push(item.patternName);
-      if (Number.isFinite(item.rhythmScore) && Number.isFinite(item.chordScore)) {
-        parts.push(`リズム ${item.rhythmScore}% / コード ${item.chordScore}%`);
-      }
-      if (item.weakestTransition?.from && item.weakestTransition?.to) {
-        parts.push(`苦手: ${item.weakestTransition.from}→${item.weakestTransition.to}`);
+      if (item.waitMode) {
+        parts.push("待ってあげるモード");
+        if (Number.isFinite(item.matchedCount) && Number.isFinite(item.totalTargets)) {
+          parts.push(`${item.matchedCount}/${item.totalTargets} クリア`);
+        }
+      } else {
+        if (Number.isFinite(item.bpm)) parts.push(`BPM ${item.bpm}`);
+        if (item.patternName) parts.push(item.patternName);
+        if (Number.isFinite(item.rhythmScore) && Number.isFinite(item.chordScore)) {
+          parts.push(`リズム ${item.rhythmScore}% / コード ${item.chordScore}%`);
+        }
+        if (item.weakestTransition?.from && item.weakestTransition?.to) {
+          parts.push(`苦手: ${item.weakestTransition.from}→${item.weakestTransition.to}`);
+        }
       }
       meta.textContent = parts.join(" ・ ");
 
@@ -2599,7 +3055,10 @@ function initApp() {
       scorePill.textContent = `${Number.isFinite(item.overallScore) ? item.overallScore : "-"}点`;
       right.appendChild(scorePill);
 
-      if (Array.isArray(item.chords) && item.chords.length > 0) {
+      const validChords = Array.isArray(item.chords)
+        ? item.chords.filter((c) => Boolean(CHORDS[c]))
+        : [];
+      if (validChords.length > 0) {
         const loadBtn = document.createElement("button");
         loadBtn.type = "button";
         loadBtn.className = "btn btn-sm btn-ghost";
@@ -2609,7 +3068,7 @@ function initApp() {
           loadProgressionIntoControls({
             id: item.progressionId || "custom",
             name: item.progressionName || "履歴からの進行",
-            chords: item.chords.filter((c) => Boolean(CHORDS[c])),
+            chords: validChords,
             bpm: item.bpm || state.bpm,
             patternId: item.patternId || state.patternId,
           });
@@ -2625,14 +3084,23 @@ function initApp() {
     }
   }
 
+  function renderHistoryItems(items, sourceLabel) {
+    state.historyItems = Array.isArray(items) ? items : [];
+    state.historySourceLabel = sourceLabel;
+    dom.historySourceNote.textContent = sourceLabel;
+    renderHistoryStats(state.historyItems);
+    renderPracticeCalendar(state.historyItems);
+    renderFilteredHistoryList();
+  }
+
   async function loadAndRenderHistory() {
     const local = getLocalHistory();
-    const res = await fetchHistory(20);
+    const res = await fetchHistory(200);
     if (res.ok) {
-      const merged = mergeHistories(res.items, local);
+      const merged = mergeHistories(res.items, local, MAX_LOCAL_HISTORY);
       renderHistoryItems(merged, "サーバー履歴（ローカルと同期済み）");
     } else {
-      renderHistoryItems(local, "オフライン（このブラウザのローカル履歴を表示中）");
+      renderHistoryItems(local, "ブラウザ内ローカル保存（JSON書き出し／読み込み対応）");
     }
   }
 
@@ -3345,6 +3813,9 @@ function initApp() {
     dom.noiseGateSlider.addEventListener("input", () => {
       state.noiseGate = clamp(Number(dom.noiseGateSlider.value) || 0.01, 0.002, 0.1);
       engine.setNoiseGate(state.noiseGate);
+      if (state.run?.waitController) {
+        state.run.waitController.setNoiseGate(state.noiseGate);
+      }
       const gateDb = rmsToDbfs(state.noiseGate);
       const gateDbStr = Number.isFinite(gateDb) ? `${Math.round(gateDb)} dB` : "-∞ dB";
       dom.noiseGateValueLabel.textContent = `${state.noiseGate.toFixed(3)} (${gateDbStr})`;
@@ -3548,9 +4019,9 @@ function initApp() {
       dom.exportHistoryBtn.addEventListener("click", async () => {
         const local = getLocalHistory();
         const remote = await fetchHistory(200);
-        const merged = remote.ok ? mergeHistories(remote.items, local, 200) : local;
+        const merged = remote.ok ? mergeHistories(remote.items, local, MAX_LOCAL_HISTORY) : local;
         if (merged.length === 0) {
-          showNotice("エクスポートできる練習履歴がありません。");
+          showNotice("書き出せる練習データがありません。1回以上練習してからお試しください。");
           return;
         }
         const payload = buildHistoryExportPayload(merged);
@@ -3565,8 +4036,10 @@ function initApp() {
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
-        showNotice(`${merged.length}件の練習履歴をエクスポートしました。`);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showNotice(
+          `${merged.length}件（${payload.summary.practicedDays}日分）の練習データを JSON 書き出ししました。`
+        );
       });
     }
 
@@ -3582,15 +4055,96 @@ function initApp() {
           const text = await file.text();
           const parsed = parseImportedHistory(text, MAX_LOCAL_HISTORY);
           if (!parsed.ok) {
-            showNotice(`履歴をインポートできませんでした: ${parsed.error}`);
+            showNotice(`練習データを読み込めませんでした: ${parsed.error}`);
             return;
           }
           const merged = mergeHistories(parsed.items, getLocalHistory(), MAX_LOCAL_HISTORY);
           writeStorageJson(LOCAL_HISTORY_STORAGE_KEY, merged);
+          state.calendarSelectedDay = null;
+          const latestDayKey = getSessionDayKey(merged[0]);
+          if (latestDayKey) {
+            const [y, m] = latestDayKey.split("-").map(Number);
+            if (Number.isInteger(y) && Number.isInteger(m)) {
+              state.calendarYear = y;
+              state.calendarMonth = m - 1;
+            }
+          }
           await loadAndRenderHistory();
-          showNotice(`${parsed.items.length}件の練習履歴をローカル履歴へインポートしました。`);
+          const stats = computeHistoryStats(merged);
+          showNotice(
+            `${parsed.items.length}件の練習データを読み込みました（合計 ${merged.length}件・${stats.practicedDays}日分の記録）。`
+          );
         } catch {
-          showNotice("履歴ファイルの読み込みに失敗しました。");
+          showNotice("JSON ファイルの読み込みに失敗しました。");
+        }
+      });
+    }
+
+    // Practice Calendar navigation events
+    if (dom.calPrevBtn) {
+      dom.calPrevBtn.addEventListener("click", () => {
+        const prev = new Date(state.calendarYear, state.calendarMonth - 1, 1);
+        state.calendarYear = prev.getFullYear();
+        state.calendarMonth = prev.getMonth();
+        renderPracticeCalendar(state.historyItems);
+      });
+    }
+
+    if (dom.calNextBtn) {
+      dom.calNextBtn.addEventListener("click", () => {
+        const next = new Date(state.calendarYear, state.calendarMonth + 1, 1);
+        state.calendarYear = next.getFullYear();
+        state.calendarMonth = next.getMonth();
+        renderPracticeCalendar(state.historyItems);
+      });
+    }
+
+    if (dom.calTodayBtn) {
+      dom.calTodayBtn.addEventListener("click", () => {
+        const now = new Date();
+        state.calendarYear = now.getFullYear();
+        state.calendarMonth = now.getMonth();
+        state.calendarSelectedDay = null;
+        renderPracticeCalendar(state.historyItems);
+        renderFilteredHistoryList();
+      });
+    }
+
+    if (dom.calClearFilterBtn) {
+      dom.calClearFilterBtn.addEventListener("click", () => {
+        state.calendarSelectedDay = null;
+        renderPracticeCalendar(state.historyItems);
+        renderFilteredHistoryList();
+      });
+    }
+
+    // Wait Mode toggle & skip events
+    if (dom.waitModeToggleBtn) {
+      dom.waitModeToggleBtn.addEventListener("click", () => {
+        if (state.running || state.starting || state.practiceMode === "stroke") return;
+        state.waitModeEnabled = !state.waitModeEnabled;
+        persistPrefs();
+        syncWaitModeUI();
+      });
+    }
+
+    if (dom.waitModeSkipBtn) {
+      dom.waitModeSkipBtn.addEventListener("click", () => {
+        const run = state.run;
+        if (!state.running || !run || !run.waitMode || !run.waitController) return;
+        const nowMs = performance.now();
+        const res = run.waitController.skipCurrent(nowMs);
+        if (res.event === "completed") {
+          completeWaitModeRun(run, nowMs);
+          return;
+        }
+        if (res.event === "advanced" && res.nextTarget) {
+          updateWaitModeStage(run);
+          setLiveFeedback(
+            "idle",
+            "スキップ",
+            `「${res.completedStep?.target?.label || ""}」をスキップしました。次は「${res.nextTarget.label}」を弾きましょう`
+          );
         }
       });
     }
@@ -3774,6 +4328,7 @@ function initApp() {
   syncAudioControlsUI();
   syncAutoRecordUI();
   syncFreeRecordingUI();
+  syncWaitModeUI();
   renderTimelineGrid();
   updateChordStageForBar(0);
   renderCustomSequenceChips();

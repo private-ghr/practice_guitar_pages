@@ -1,10 +1,143 @@
 import { getSessionTimestamp } from "./coach-client.js";
 
-function toLocalDayKey(date) {
+/**
+ * Format a Date object into a local calendar key ("YYYY-MM-DD").
+ * @param {Date} date
+ * @returns {string}
+ */
+export function toLocalDayKey(date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+/**
+ * Extract a local day key ("YYYY-MM-DD") from a history session item, or null if invalid.
+ * @param {object} item
+ * @returns {string|null}
+ */
+export function getSessionDayKey(item) {
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+  const ts = getSessionTimestamp(item);
+  if (!ts) {
+    return null;
+  }
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) {
+    return null;
+  }
+  return toLocalDayKey(d);
+}
+
+/**
+ * Group practice history items by local calendar day ("YYYY-MM-DD").
+ * @param {Array<object>} items
+ * @returns {Map<string, { dayKey: string, count: number, bestScore: number|null, avgScore: number|null, items: Array<object> }>}
+ */
+export function groupHistoryByDay(items) {
+  const byDay = new Map();
+  if (!Array.isArray(items)) {
+    return byDay;
+  }
+
+  for (const item of items) {
+    const dayKey = getSessionDayKey(item);
+    if (!dayKey) continue;
+    let bucket = byDay.get(dayKey);
+    if (!bucket) {
+      bucket = {
+        dayKey,
+        count: 0,
+        bestScore: null,
+        avgScore: null,
+        _scoreSum: 0,
+        _scoreCount: 0,
+        items: [],
+      };
+      byDay.set(dayKey, bucket);
+    }
+    bucket.count += 1;
+    bucket.items.push(item);
+    if (Number.isFinite(item.overallScore)) {
+      bucket._scoreSum += item.overallScore;
+      bucket._scoreCount += 1;
+      if (bucket.bestScore === null || item.overallScore > bucket.bestScore) {
+        bucket.bestScore = item.overallScore;
+      }
+    }
+  }
+
+  for (const bucket of byDay.values()) {
+    bucket.avgScore =
+      bucket._scoreCount > 0 ? Math.round(bucket._scoreSum / bucket._scoreCount) : null;
+    delete bucket._scoreSum;
+    delete bucket._scoreCount;
+  }
+
+  return byDay;
+}
+
+/**
+ * Build a Sunday-to-Saturday monthly calendar matrix populated with practice counts and intensities.
+ * @param {number} year
+ * @param {number} monthIndex - 0-based month (0 = Jan, 11 = Dec)
+ * @param {Array<object>} items
+ * @param {Date} [today=new Date()]
+ */
+export function buildCalendarMonth(year, monthIndex, items, today = new Date()) {
+  const normalized = new Date(year, monthIndex, 1);
+  const targetYear = normalized.getFullYear();
+  const targetMonth = normalized.getMonth();
+  const todayKey = toLocalDayKey(today);
+
+  const byDay = groupHistoryByDay(items);
+  const firstDow = normalized.getDay(); // 0 (Sun) .. 6 (Sat)
+  const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+  const totalCells = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+
+  const cells = [];
+  let practicedDaysInMonth = 0;
+  let sessionsInMonth = 0;
+
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(targetYear, targetMonth, 1 - firstDow + i);
+    const inCurrentMonth =
+      cellDate.getFullYear() === targetYear && cellDate.getMonth() === targetMonth;
+    const dateKey = toLocalDayKey(cellDate);
+    const bucket = byDay.get(dateKey) || null;
+    const count = bucket ? bucket.count : 0;
+    const intensity = count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : 3;
+
+    if (inCurrentMonth && count > 0) {
+      practicedDaysInMonth += 1;
+      sessionsInMonth += count;
+    }
+
+    cells.push({
+      dateKey,
+      year: cellDate.getFullYear(),
+      monthIndex: cellDate.getMonth(),
+      day: cellDate.getDate(),
+      inCurrentMonth,
+      isToday: dateKey === todayKey,
+      count,
+      intensity,
+      bestScore: bucket ? bucket.bestScore : null,
+      items: bucket ? bucket.items : [],
+    });
+  }
+
+  return {
+    year: targetYear,
+    monthIndex: targetMonth,
+    label: `${targetYear}年${targetMonth + 1}月`,
+    practicedDaysInMonth,
+    sessionsInMonth,
+    cells,
+  };
 }
 
 /**
@@ -16,6 +149,7 @@ export function computeHistoryStats(items, now = new Date()) {
   if (!Array.isArray(items) || items.length === 0) {
     return {
       totalSessions: 0,
+      practicedDays: 0,
       avgScore: null,
       bestScore: null,
       streakDays: 0,
@@ -36,12 +170,9 @@ export function computeHistoryStats(items, now = new Date()) {
         bestScore = item.overallScore;
       }
     }
-    const ts = getSessionTimestamp(item);
-    if (ts) {
-      const d = new Date(ts);
-      if (!Number.isNaN(d.getTime())) {
-        dayKeys.add(toLocalDayKey(d));
-      }
+    const dayKey = getSessionDayKey(item);
+    if (dayKey) {
+      dayKeys.add(dayKey);
     }
   }
 
@@ -57,6 +188,7 @@ export function computeHistoryStats(items, now = new Date()) {
 
   return {
     totalSessions: items.length,
+    practicedDays: dayKeys.size,
     avgScore: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : null,
     bestScore,
     streakDays,
@@ -69,10 +201,12 @@ export function computeHistoryStats(items, now = new Date()) {
  * @param {Date} [now=new Date()]
  */
 export function buildHistoryExportPayload(items, now = new Date()) {
+  const normalizedItems = Array.isArray(items) ? items : [];
   return {
     version: 1,
     exportedAt: now.toISOString(),
-    items: Array.isArray(items) ? items : [],
+    summary: computeHistoryStats(normalizedItems, now),
+    items: normalizedItems,
   };
 }
 
@@ -91,12 +225,12 @@ function sanitizePlainObject(obj) {
 }
 
 /**
- * Parse and validate an imported JSON history file (supports `{ items: [...] }` or `[...]`).
+ * Parse and validate an imported JSON history file (supports `{ items: [...] }`, `{ practiceHistory: [...] }`, or `[...]`).
  * @param {string} rawText
- * @param {number} [maxItems=200]
+ * @param {number} [maxItems=300]
  * @returns {{ ok: boolean, items: Array<object>, error?: string }}
  */
-export function parseImportedHistory(rawText, maxItems = 200) {
+export function parseImportedHistory(rawText, maxItems = 300) {
   if (typeof rawText !== "string" || rawText.trim().length === 0) {
     return { ok: false, items: [], error: "ファイルが空です" };
   }
@@ -107,7 +241,11 @@ export function parseImportedHistory(rawText, maxItems = 200) {
     return { ok: false, items: [], error: "JSON の形式が正しくありません" };
   }
 
-  const rawList = Array.isArray(parsed) ? parsed : parsed?.items;
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.items)
+      ? parsed.items
+      : parsed?.practiceHistory;
   if (!Array.isArray(rawList)) {
     return { ok: false, items: [], error: "履歴配列が見つかりませんでした" };
   }

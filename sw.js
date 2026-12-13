@@ -1,4 +1,4 @@
-const CACHE_NAME = "guitar-studio-v3";
+const CACHE_NAME = "guitar-studio-v4";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -18,6 +18,7 @@ const CORE_ASSETS = [
   "./js/targets.js",
   "./js/tuner.js",
   "./js/ui-helpers.js",
+  "./js/wait-mode.js",
 ];
 
 self.addEventListener("install", (event) => {
