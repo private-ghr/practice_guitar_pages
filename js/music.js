@@ -62,6 +62,8 @@ export const CHORDS = {
   A7: defineChord("A7", [9, 1, 4, 7], [null, 0, 2, 0, 2, 0], [null, null, 2, null, 3, null], 1),
 };
 
+export const DEFAULT_BEGINNER_BPM = 60;
+
 /**
  * 4 preset chord progressions tailored for beginner practice.
  */
@@ -69,25 +71,25 @@ export const PRESET_PROGRESSIONS = [
   {
     id: "canon-c",
     name: "カノン進行（キーC）",
-    defaultBpm: 72,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["C", "G", "Am", "Em", "F", "C", "F", "G"],
   },
   {
     id: "canon-d",
     name: "カノン進行（キーD）",
-    defaultBpm: 72,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["D", "A", "Bm", "F#m", "G", "D", "G", "A"],
   },
   {
     id: "pop-4",
     name: "王道4コード（Pop）",
-    defaultBpm: 84,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["C", "G", "Am", "F"],
   },
   {
     id: "em-f-drill",
     name: "コードチェンジ特訓（Em ↔ F）",
-    defaultBpm: 64,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["Em", "F"],
   },
 ];
@@ -282,13 +284,13 @@ export const NURSERY_CHORD_SONGS = [
   {
     id: "nursery-twinkle-chords",
     name: "童謡: きらきら星（3コード）",
-    defaultBpm: 72,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["C", "C", "F", "C", "G", "C", "G", "C"],
   },
   {
     id: "nursery-butterfly-chords",
     name: "童謡: ちょうちょう（2コード）",
-    defaultBpm: 76,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     chords: ["C", "G", "C", "G", "C", "G", "C", "C"],
   },
 ];
@@ -306,7 +308,7 @@ export const NURSERY_TAB_SONGS = [
   {
     id: "twinkle",
     name: "きらきら星（フランス民謡・PD）",
-    defaultBpm: 72,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     bars: [
       [C4, C4, G4, G4],
       [A4, A4, G4, null],
@@ -325,7 +327,7 @@ export const NURSERY_TAB_SONGS = [
   {
     id: "frog",
     name: "かえるの合唱（ドイツ民謡・PD）",
-    defaultBpm: 76,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     bars: [
       [C4, D4, E4, F4],
       [E4, D4, C4, null],
@@ -340,7 +342,7 @@ export const NURSERY_TAB_SONGS = [
   {
     id: "mary",
     name: "メリーさんの羊（アメリカ民謡・PD）",
-    defaultBpm: 76,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     bars: [
       [E4, D4, C4, D4],
       [E4, E4, E4, null],
@@ -355,7 +357,7 @@ export const NURSERY_TAB_SONGS = [
   {
     id: "butterfly",
     name: "ちょうちょう（民謡・PD）",
-    defaultBpm: 76,
+    defaultBpm: DEFAULT_BEGINNER_BPM,
     bars: [
       [G4, E4, E4, null],
       [F4, D4, D4, null],

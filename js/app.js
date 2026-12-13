@@ -1,5 +1,6 @@
 import {
   CHORDS,
+  DEFAULT_BEGINNER_BPM,
   PRESET_PROGRESSIONS,
   NURSERY_CHORD_SONGS,
   STRUM_PATTERNS,
@@ -76,6 +77,10 @@ const PREFS_STORAGE_KEY = "guitar_practice_prefs_v1";
 const DEVICE_LATENCY_STORAGE_KEY = "guitar_practice_device_latency_v1";
 const LOCAL_HISTORY_STORAGE_KEY = "guitar_practice_history_v1";
 const MAX_LOCAL_HISTORY = 30;
+
+export function normalizeBpm(nextBpm) {
+  return clamp(Math.round(Number(nextBpm) || DEFAULT_BEGINNER_BPM), 40, 160);
+}
 
 export function unloadAudioElement(audio) {
   if (!audio) return;
@@ -889,7 +894,7 @@ function initApp() {
   }
 
   function setBpm(nextBpm) {
-    const parsed = clamp(Math.round(Number(nextBpm) || 72), 40, 160);
+    const parsed = normalizeBpm(nextBpm);
     state.bpm = parsed;
     dom.bpmSlider.value = String(parsed);
     dom.bpmNumber.value = String(parsed);
