@@ -29,6 +29,10 @@
             <span class="btn-icon" aria-hidden="true">🎸</span>
             <span>チューナー</span>
           </button>
+          <button type="button" id="jump-recordings-btn" class="btn btn-secondary">
+            <span class="btn-icon" aria-hidden="true">🎙</span>
+            <span>録音</span>
+          </button>
           <button
             type="button"
             id="metronome-toggle-btn"
@@ -359,9 +363,25 @@
 
           <!-- Primary Action Controls -->
           <div class="stage-controls">
-            <button type="button" id="start-stop-btn" class="btn btn-cta btn-start">
-              演奏スタート
-            </button>
+            <div class="stage-controls__row">
+              <button type="button" id="start-stop-btn" class="btn btn-cta btn-start">
+                演奏スタート
+              </button>
+              <button
+                type="button"
+                id="auto-record-toggle-btn"
+                class="btn btn-toggle is-active"
+                aria-pressed="true"
+                title="オンにすると演奏スタート時に自動で録音し、終了後にすぐ聞き返せます"
+              >
+                <span class="rec-dot" aria-hidden="true"></span>
+                <span id="auto-record-toggle-label">演奏を自動録音: ON</span>
+              </button>
+              <span id="stage-rec-indicator" class="rec-live-pill" hidden aria-live="polite">
+                <span class="rec-dot rec-dot--pulse" aria-hidden="true"></span>
+                <span id="stage-rec-timer">録音中 0:00</span>
+              </span>
+            </div>
             <p class="stage-tip">
               スペースキーでも開始・停止できます（初回開始時にマイク権限の許可ダイアログが表示されます）
             </p>
@@ -427,6 +447,28 @@
           <div class="heatmap-section">
             <h3 class="section-label">小節ごとの判定ヒートマップ（○ 80点以上 / △ 50〜79点 / × 49点以下）</h3>
             <div id="bar-heatmap" class="bar-heatmap"></div>
+          </div>
+
+          <div id="scorecard-recording-box" class="scorecard-recording-box" hidden>
+            <div class="scorecard-recording-box__head">
+              <span class="section-label">今回の演奏を聞き返す</span>
+              <span id="scorecard-recording-meta" class="recording-meta-pill">0:00</span>
+            </div>
+            <div class="scorecard-recording-box__player">
+              <audio
+                id="scorecard-recording-audio"
+                class="recording-audio"
+                controls
+                preload="metadata"
+              ></audio>
+              <button
+                type="button"
+                id="scorecard-recording-download-btn"
+                class="btn btn-sm btn-ghost"
+              >
+                WAV保存
+              </button>
+            </div>
           </div>
 
           <div class="scorecard-actions">
@@ -507,6 +549,37 @@
             </form>
           </div>
         </div>
+      </section>
+
+      <!-- Browser-Local Simple Recorder & Playback Library -->
+      <section id="recordings-panel" class="panel recordings-panel" aria-label="簡易録音と聞き返し">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">簡易録音＆聞き返し</h2>
+            <p id="recordings-storage-note" class="panel-subtitle">
+              ブラウザ内に保存（最大15件・1回最大3分 / サーバー送信なし）
+            </p>
+          </div>
+          <div class="recordings-actions">
+            <button type="button" id="free-record-btn" class="btn btn-sm btn-record">
+              <span class="rec-dot" aria-hidden="true"></span>
+              <span id="free-record-btn-label">フリー録音を開始</span>
+            </button>
+            <button type="button" id="clear-recordings-btn" class="btn btn-sm btn-ghost" hidden>
+              すべて削除
+            </button>
+          </div>
+        </div>
+
+        <div id="free-record-status-bar" class="free-record-bar" aria-live="polite">
+          <span id="free-record-badge" class="status-pill status-pill--muted">待機中</span>
+          <span id="free-record-status-text" class="free-record-bar__text">
+            「演奏スタート」での自動録音、または「フリー録音を開始」で自分の演奏を聞き返せます。
+          </span>
+          <strong id="free-record-timer" class="free-record-bar__timer">0:00 / 3:00</strong>
+        </div>
+
+        <div id="recordings-list" class="recordings-list"></div>
       </section>
 
       <!-- Recent Practice History -->

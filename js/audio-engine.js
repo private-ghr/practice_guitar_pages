@@ -138,6 +138,7 @@ export class GuitarAudioEngine {
     this._calibrationCapture = null;
     this._calibrationRunId = 0;
     this._frameListener = null;
+    this._recordingListener = null;
     this._activeRefTone = null;
     this._refToneSeq = 0;
     this._fallbackToneCtx = null;
@@ -1104,6 +1105,15 @@ export class GuitarAudioEngine {
   }
 
   /**
+   * Register or clear a passive PCM recording listener (independent from the tuner/chromatic frame listener).
+   * Receives channel-selected, software-gain-applied mono PCM frames.
+   * @param {((frame: {samples: Float32Array, rms: number, sampleRate: number, timeSec: number}) => void)|null} listener
+   */
+  setRecordingListener(listener) {
+    this._recordingListener = typeof listener === "function" ? listener : null;
+  }
+
+  /**
    * Whether a guitar tuner reference tone is currently playing.
    * @returns {boolean}
    */
@@ -1266,6 +1276,15 @@ export class GuitarAudioEngine {
 
     if (this._frameListener && this.audioContext) {
       this._frameListener({
+        samples,
+        rms,
+        sampleRate: this.audioContext.sampleRate,
+        timeSec,
+      });
+    }
+
+    if (this._recordingListener && this.audioContext) {
+      this._recordingListener({
         samples,
         rms,
         sampleRate: this.audioContext.sampleRate,

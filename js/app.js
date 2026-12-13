@@ -62,11 +62,36 @@ import {
   getSessionTimestamp,
   mergeHistories,
 } from "./coach-client.js";
+import {
+  DEFAULT_MAX_RECORDING_SEC,
+  MAX_STORED_RECORDINGS,
+  createPcmRecorder,
+  createRecordingStore,
+  formatRecordingDuration,
+  formatBytes,
+  buildRecordingFilename,
+} from "./recorder.js";
 
 const PREFS_STORAGE_KEY = "guitar_practice_prefs_v1";
 const DEVICE_LATENCY_STORAGE_KEY = "guitar_practice_device_latency_v1";
 const LOCAL_HISTORY_STORAGE_KEY = "guitar_practice_history_v1";
 const MAX_LOCAL_HISTORY = 30;
+
+export function unloadAudioElement(audio) {
+  if (!audio) return;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+}
+
+export function teardownContainerAudio(container) {
+  if (!container || typeof container.querySelectorAll !== "function") {
+    return;
+  }
+  for (const audio of container.querySelectorAll("audio")) {
+    unloadAudioElement(audio);
+  }
+}
 
 export {
   buildSingleBarTargets,
@@ -147,12 +172,27 @@ function initApp() {
     tunerHoldStartMs: 0,
     tunerMuteUntilMs: 0,
     tunerRefClickSeq: 0,
+
+    // Simple recording & playback state
+    autoRecordEnabled: savedPrefs.autoRecord !== undefined ? Boolean(savedPrefs.autoRecord) : true,
+    practiceRecorder: null,
+    practiceRecordingCapturing: false,
+    practiceRecordingTimer: null,
+    freeRecording: false,
+    freeRecordStarting: false,
+    freeRecorder: null,
+    freeRecordTimer: null,
+    recordings: [],
+    recordingObjectUrls: [],
+    scorecardRecording: null,
+    scorecardAudioUrl: null,
   };
 
   // DOM References
   const dom = {
     healthPill: document.getElementById("health-pill"),
     openTunerModalBtn: document.getElementById("open-tuner-modal-btn"),
+    jumpRecordingsBtn: document.getElementById("jump-recordings-btn"),
     metronomeToggleBtn: document.getElementById("metronome-toggle-btn"),
     metronomeToggleLabel: document.getElementById("metronome-toggle-label"),
     openAudioModalBtn: document.getElementById("open-audio-modal-btn"),
@@ -225,6 +265,10 @@ function initApp() {
     liveFeedbackBadge: document.getElementById("live-feedback-badge"),
     liveFeedbackText: document.getElementById("live-feedback-text"),
     startStopBtn: document.getElementById("start-stop-btn"),
+    autoRecordToggleBtn: document.getElementById("auto-record-toggle-btn"),
+    autoRecordToggleLabel: document.getElementById("auto-record-toggle-label"),
+    stageRecIndicator: document.getElementById("stage-rec-indicator"),
+    stageRecTimer: document.getElementById("stage-rec-timer"),
 
     scorecardSection: document.getElementById("scorecard-section"),
     scorecardSubtitle: document.getElementById("scorecard-subtitle"),
@@ -239,8 +283,23 @@ function initApp() {
     metricHitMiss: document.getElementById("metric-hit-miss"),
     metricExtraStrums: document.getElementById("metric-extra-strums"),
     barHeatmap: document.getElementById("bar-heatmap"),
+    scorecardRecordingBox: document.getElementById("scorecard-recording-box"),
+    scorecardRecordingMeta: document.getElementById("scorecard-recording-meta"),
+    scorecardRecordingAudio: document.getElementById("scorecard-recording-audio"),
+    scorecardRecordingDownloadBtn: document.getElementById("scorecard-recording-download-btn"),
     replayBtn: document.getElementById("replay-btn"),
     drillWeakestBtn: document.getElementById("drill-weakest-btn"),
+
+    recordingsPanel: document.getElementById("recordings-panel"),
+    recordingsStorageNote: document.getElementById("recordings-storage-note"),
+    freeRecordBtn: document.getElementById("free-record-btn"),
+    freeRecordBtnLabel: document.getElementById("free-record-btn-label"),
+    clearRecordingsBtn: document.getElementById("clear-recordings-btn"),
+    freeRecordStatusBar: document.getElementById("free-record-status-bar"),
+    freeRecordBadge: document.getElementById("free-record-badge"),
+    freeRecordStatusText: document.getElementById("free-record-status-text"),
+    freeRecordTimer: document.getElementById("free-record-timer"),
+    recordingsList: document.getElementById("recordings-list"),
 
     builtinCoachList: document.getElementById("builtin-coach-list"),
     agyCoachBox: document.getElementById("agy-coach-box"),
@@ -318,7 +377,7 @@ function initApp() {
     tunerListenToggleBtn: document.getElementById("tuner-listen-toggle-btn"),
   };
 
-  // Audio Engine Instance
+  // Audio Engine & Recording Store Instances
   const engine = new GuitarAudioEngine({
     inputMode: state.inputMode,
     channelMode: state.channelMode,
@@ -327,6 +386,7 @@ function initApp() {
     onLevel: (rms) => updateLevelMeters(rms),
   });
   state.metronomeEnabled = engine.metronomeEnabled;
+  const recordingStore = createRecordingStore({ maxRecordings: MAX_STORED_RECORDINGS });
 
   function persistPrefs() {
     writeStorageJson(PREFS_STORAGE_KEY, {
@@ -336,6 +396,7 @@ function initApp() {
       gain: state.gain,
       noiseGate: state.noiseGate,
       agyAuto: state.agyAuto,
+      autoRecord: state.autoRecordEnabled,
     });
   }
 
@@ -1228,6 +1289,7 @@ function initApp() {
   function resetStageToIdle() {
     state.running = false;
     state.run = null;
+    cancelPracticeRecording();
     if (!state.tunerOpen) {
       engine.setFrameListener(null);
     }
@@ -1239,6 +1301,7 @@ function initApp() {
     clearBeatIndicators();
     clearTimelineSlotBadges();
     setControlsDisabled(false);
+    syncFreeRecordingUI();
 
     dom.startStopBtn.textContent = "演奏スタート";
     dom.startStopBtn.classList.remove("btn-stop");
@@ -1509,23 +1572,27 @@ function initApp() {
   }
 
   async function startPracticeSession() {
-    if (state.running || state.starting || state.calibrating) {
+    if (state.running || state.starting || state.calibrating || state.freeRecordStarting) {
       return;
     }
     hideNotice();
+    pauseOtherAudioPlayers(null);
     if (state.chords.length === 0) {
       showNotice("コード進行が空です。1つ以上のコードを設定してください。");
       return;
     }
-
     state.starting = true;
     dom.startStopBtn.disabled = true;
     dom.startStopBtn.textContent = "マイク準備中...";
+    syncFreeRecordingUI();
 
     try {
+      if (state.freeRecording) {
+        await stopFreeRecording({ save: true });
+      }
+
       const ready = await ensureAudioInputStarted();
       if (!ready) {
-        dom.startStopBtn.textContent = "演奏スタート";
         return;
       }
 
@@ -1586,6 +1653,11 @@ function initApp() {
       state.running = true;
       state.run = run;
       setControlsDisabled(true);
+      syncFreeRecordingUI();
+
+      if (state.autoRecordEnabled) {
+        startPracticeRecording();
+      }
 
       if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
         chromaticRing.fill(0);
@@ -1620,12 +1692,18 @@ function initApp() {
         getTargetChordAtMs: (timeMs) => getTargetChordForTimeMs(run, timeMs),
         onCountIn: ({ remaining, beat }) => {
           if (state.run !== run) return;
+          if (remaining === 1 && state.practiceRecorder) {
+            state.practiceRecordingCapturing = true;
+          }
           dom.countInNumber.textContent = String(remaining);
           flashBeatIndicator((beat - 1) % 4, beat === 1);
         },
         onBeat: ({ beatIndex, barIndex, beatInBar, isAccent, timeMs }) => {
           if (state.run !== run) return;
           if (beatIndex === 0) {
+            if (state.practiceRecorder) {
+              state.practiceRecordingCapturing = true;
+            }
             dom.countInOverlay.hidden = true;
             setLiveFeedback("idle", "演奏中", `${run.chords[0]}`);
           }
@@ -1653,8 +1731,9 @@ function initApp() {
           if (state.run !== run) return;
           const targets = buildTargetsForRunBarCount(run, run.totalBars);
           const completedStrums = [...run.detectedStrums];
+          const recordingData = finishPracticeRecording();
           resetStageToIdle();
-          finalizeScorecard(run, targets, completedStrums, run.totalBars);
+          finalizeScorecard(run, targets, completedStrums, run.totalBars, recordingData);
         },
       });
 
@@ -1662,6 +1741,10 @@ function initApp() {
     } finally {
       state.starting = false;
       dom.startStopBtn.disabled = false;
+      if (!state.running) {
+        dom.startStopBtn.textContent = "演奏スタート";
+      }
+      syncFreeRecordingUI();
     }
   }
 
@@ -1677,16 +1760,18 @@ function initApp() {
       const elapsedMs = Math.max(0, performance.now() - run.sessionOriginPerfMs);
       const completedBars = Math.floor((elapsedMs + 120) / run.barDurationMs);
       const capturedStrums = [...run.detectedStrums];
-      resetStageToIdle();
 
       if (completedBars >= 1) {
+        const recordingData = finishPracticeRecording();
+        resetStageToIdle();
         const cutoffMs = completedBars * run.barDurationMs - 1;
         const filteredStrums = capturedStrums.filter((s) => s.timeMs <= cutoffMs);
         const targets = buildTargetsForRunBarCount(run, completedBars);
-        finalizeScorecard(run, targets, filteredStrums, completedBars);
+        finalizeScorecard(run, targets, filteredStrums, completedBars, recordingData);
         return;
       }
 
+      resetStageToIdle();
       setLiveFeedback(
         "idle",
         "停止",
@@ -1700,7 +1785,7 @@ function initApp() {
   }
 
   // Scorecard, Built-in Coach, Local agy Coach & History
-  function finalizeScorecard(run, targets, detectedStrums, completedBars) {
+  function finalizeScorecard(run, targets, detectedStrums, completedBars, recordingData = null) {
     const scorecard = evaluateSession(targets, detectedStrums, run.difficulty, {
       mode: run.practiceMode,
     });
@@ -1860,6 +1945,32 @@ function initApp() {
     });
     renderHistoryItems(getLocalHistory(), "ローカル保存");
 
+    if (recordingData && recordingData.wavBytes) {
+      const recEntry = {
+        id: `rec-${sessionPayload.id}`,
+        createdAt: sessionPayload.timestamp,
+        title: `${run.progressionName}（${run.bpm} BPM / ${scorecard.overallScore}点）`,
+        source: "practice",
+        practiceMode: run.practiceMode,
+        bpm: run.bpm,
+        score: scorecard.overallScore,
+        durationSec: recordingData.durationSec,
+        sampleRate: recordingData.sampleRate,
+        sizeBytes: recordingData.sizeBytes,
+        wavBytes: recordingData.wavBytes,
+        truncated: recordingData.truncated,
+      };
+      renderScorecardRecording(recEntry);
+      recordingStore
+        .save(recEntry)
+        .then(() => loadAndRenderRecordings())
+        .catch(() => {
+          showNotice("録音のブラウザ保存に失敗しました（この画面上での再生・WAV保存は可能です）。");
+        });
+    } else {
+      clearScorecardRecording();
+    }
+
     setLiveFeedback(
       scorecard.overallScore >= 80 ? "ok" : scorecard.overallScore >= 60 ? "close" : "idle",
       `完了 ${scorecard.overallScore}点`,
@@ -1944,6 +2055,445 @@ function initApp() {
       dom.agyStatusText.textContent = "内蔵コーチでフォールバック中";
       dom.agyErrorBox.textContent = describeCoachFallback(result);
       dom.agyErrorBox.hidden = false;
+    }
+  }
+
+  // Simple Recording & Playback (Browser-Local IndexedDB)
+  function syncAutoRecordUI() {
+    if (!dom.autoRecordToggleBtn || !dom.autoRecordToggleLabel) return;
+    dom.autoRecordToggleBtn.setAttribute(
+      "aria-pressed",
+      state.autoRecordEnabled ? "true" : "false"
+    );
+    dom.autoRecordToggleBtn.classList.toggle("is-active", state.autoRecordEnabled);
+    dom.autoRecordToggleLabel.textContent = state.autoRecordEnabled
+      ? "演奏を自動録音: ON"
+      : "演奏を自動録音: OFF";
+  }
+
+  function pauseOtherAudioPlayers(exceptAudio = null) {
+    const players = [];
+    if (dom.scorecardRecordingAudio) {
+      players.push(dom.scorecardRecordingAudio);
+    }
+    if (dom.recordingsList) {
+      players.push(...dom.recordingsList.querySelectorAll("audio"));
+    }
+    for (const audio of players) {
+      if (audio !== exceptAudio && !audio.paused) {
+        audio.pause();
+      }
+    }
+  }
+
+  function triggerWavDownload(wavSource, title, createdAt) {
+    if (!wavSource) return;
+    const blob = new Blob([wavSource], { type: "audio/wav" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = buildRecordingFilename(title, createdAt);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function clearScorecardRecording() {
+    unloadAudioElement(dom.scorecardRecordingAudio);
+    if (state.scorecardAudioUrl) {
+      URL.revokeObjectURL(state.scorecardAudioUrl);
+      state.scorecardAudioUrl = null;
+    }
+    state.scorecardRecording = null;
+    if (dom.scorecardRecordingBox) {
+      dom.scorecardRecordingBox.hidden = true;
+    }
+  }
+
+  function renderScorecardRecording(record) {
+    if (!dom.scorecardRecordingBox || !dom.scorecardRecordingAudio || !record) return;
+    const wavSource = record.wavBuffer || record.wavBytes;
+    if (!wavSource) {
+      clearScorecardRecording();
+      return;
+    }
+    if (state.scorecardAudioUrl) {
+      URL.revokeObjectURL(state.scorecardAudioUrl);
+    }
+    const blob = new Blob([wavSource], { type: "audio/wav" });
+    const url = URL.createObjectURL(blob);
+    state.scorecardAudioUrl = url;
+    state.scorecardRecording = record;
+    dom.scorecardRecordingAudio.src = url;
+    if (dom.scorecardRecordingMeta) {
+      const durLabel = formatRecordingDuration(record.durationSec);
+      const sizeLabel = formatBytes(record.sizeBytes || wavSource.byteLength);
+      dom.scorecardRecordingMeta.textContent = record.truncated
+        ? `${durLabel}（上限3分で自動停止）・${sizeLabel}`
+        : `${durLabel}・${sizeLabel}`;
+    }
+    dom.scorecardRecordingBox.hidden = false;
+  }
+
+  function revokeRecordingListUrls() {
+    for (const url of state.recordingObjectUrls) {
+      URL.revokeObjectURL(url);
+    }
+    state.recordingObjectUrls = [];
+  }
+
+  function renderRecordingsList(items) {
+    if (!dom.recordingsList) return;
+    teardownContainerAudio(dom.recordingsList);
+    revokeRecordingListUrls();
+    clearElement(dom.recordingsList);
+
+    const list = Array.isArray(items) ? items : [];
+    state.recordings = list;
+
+    const totalBytes = list.reduce(
+      (sum, item) => sum + (Number.isFinite(item.sizeBytes) ? item.sizeBytes : 0),
+      0
+    );
+    if (dom.recordingsStorageNote) {
+      const storageLabel =
+        recordingStore.getStorageType() === "indexeddb"
+          ? "ブラウザ内（IndexedDB）保存"
+          : "一時メモリ保存（IndexedDB利用不可）";
+      dom.recordingsStorageNote.textContent =
+        list.length > 0
+          ? `${storageLabel}・${list.length} / ${MAX_STORED_RECORDINGS}件（合計 ${formatBytes(totalBytes)} / サーバー送信なし）`
+          : `${storageLabel}（最大${MAX_STORED_RECORDINGS}件・1回最大3分 / サーバー送信なし）`;
+    }
+    if (dom.clearRecordingsBtn) {
+      dom.clearRecordingsBtn.hidden = list.length === 0;
+    }
+
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "recordings-empty";
+      empty.textContent =
+        "まだ録音がありません。「演奏スタート」で自動録音するか、上の「フリー録音を開始」を押して弾いてみましょう。";
+      dom.recordingsList.appendChild(empty);
+      return;
+    }
+
+    for (const item of list) {
+      const card = document.createElement("article");
+      card.className = "recording-item";
+
+      const head = document.createElement("div");
+      head.className = "recording-item__head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "recording-item__title-wrap";
+
+      const tag = document.createElement("span");
+      tag.className =
+        item.source === "free"
+          ? "recording-item__tag recording-item__tag--free"
+          : "recording-item__tag";
+      tag.textContent = item.source === "free" ? "フリー" : "練習";
+
+      const title = document.createElement("span");
+      title.className = "recording-item__title";
+      title.textContent = item.title || "ギター録音";
+
+      titleWrap.appendChild(tag);
+      titleWrap.appendChild(title);
+
+      const meta = document.createElement("div");
+      meta.className = "recording-item__meta";
+      const timeStr = formatTimestamp(item.createdAt);
+      const durStr = formatRecordingDuration(item.durationSec);
+      const sizeStr = formatBytes(item.sizeBytes || item.wavBuffer?.byteLength || 0);
+      meta.textContent = [timeStr, durStr, sizeStr].filter(Boolean).join(" / ");
+
+      head.appendChild(titleWrap);
+      head.appendChild(meta);
+
+      const controls = document.createElement("div");
+      controls.className = "recording-item__controls";
+
+      const audio = document.createElement("audio");
+      audio.className = "recording-audio";
+      audio.controls = true;
+      audio.preload = "metadata";
+      if (item.wavBuffer) {
+        const blob = new Blob([item.wavBuffer], { type: item.mimeType || "audio/wav" });
+        const url = URL.createObjectURL(blob);
+        state.recordingObjectUrls.push(url);
+        audio.src = url;
+      }
+      audio.addEventListener("play", () => pauseOtherAudioPlayers(audio));
+
+      const downloadBtn = document.createElement("button");
+      downloadBtn.type = "button";
+      downloadBtn.className = "btn btn-sm btn-ghost";
+      downloadBtn.textContent = "WAV保存";
+      downloadBtn.addEventListener("click", () => {
+        triggerWavDownload(item.wavBuffer, item.title, item.createdAt);
+      });
+
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "btn btn-sm btn-ghost";
+      deleteBtn.textContent = "削除";
+      deleteBtn.addEventListener("click", async () => {
+        await recordingStore.remove(item.id);
+        if (state.scorecardRecording?.id === item.id) {
+          clearScorecardRecording();
+        }
+        await loadAndRenderRecordings();
+      });
+
+      controls.appendChild(audio);
+      controls.appendChild(downloadBtn);
+      controls.appendChild(deleteBtn);
+
+      card.appendChild(head);
+      card.appendChild(controls);
+      dom.recordingsList.appendChild(card);
+    }
+  }
+
+  async function loadAndRenderRecordings() {
+    try {
+      const items = await recordingStore.list();
+      renderRecordingsList(items);
+    } catch {
+      renderRecordingsList([]);
+    }
+  }
+
+  function updateStageRecordingIndicator() {
+    if (!dom.stageRecIndicator || !dom.stageRecTimer) return;
+    if (!state.practiceRecorder) {
+      dom.stageRecIndicator.hidden = true;
+      return;
+    }
+    dom.stageRecIndicator.hidden = false;
+    if (state.practiceRecorder.isLimitReached()) {
+      dom.stageRecTimer.textContent = `録音上限 (${formatRecordingDuration(DEFAULT_MAX_RECORDING_SEC)})`;
+    } else if (!state.practiceRecordingCapturing) {
+      dom.stageRecTimer.textContent = "録音待機中";
+    } else {
+      dom.stageRecTimer.textContent = `録音中 ${formatRecordingDuration(
+        state.practiceRecorder.getDurationSec()
+      )}`;
+    }
+  }
+
+  function startPracticeRecording() {
+    cancelPracticeRecording();
+    const sr = engine.audioContext?.sampleRate || 48000;
+    const recorder = createPcmRecorder({
+      sampleRate: sr,
+      maxDurationSec: DEFAULT_MAX_RECORDING_SEC,
+    });
+    state.practiceRecorder = recorder;
+    state.practiceRecordingCapturing = false;
+
+    engine.setRecordingListener(({ samples }) => {
+      if (state.practiceRecorder !== recorder || !state.practiceRecordingCapturing) {
+        return;
+      }
+      recorder.push(samples);
+    });
+
+    updateStageRecordingIndicator();
+    state.practiceRecordingTimer = setInterval(updateStageRecordingIndicator, 250);
+  }
+
+  function finishPracticeRecording() {
+    const recorder = state.practiceRecorder;
+    if (state.practiceRecordingTimer !== null) {
+      clearInterval(state.practiceRecordingTimer);
+      state.practiceRecordingTimer = null;
+    }
+    state.practiceRecorder = null;
+    state.practiceRecordingCapturing = false;
+    if (!state.freeRecording) {
+      engine.setRecordingListener(null);
+    }
+    updateStageRecordingIndicator();
+    if (!recorder) {
+      return null;
+    }
+    return recorder.finish();
+  }
+
+  function cancelPracticeRecording() {
+    if (state.practiceRecordingTimer !== null) {
+      clearInterval(state.practiceRecordingTimer);
+      state.practiceRecordingTimer = null;
+    }
+    if (state.practiceRecorder) {
+      state.practiceRecorder.reset();
+      state.practiceRecorder = null;
+    }
+    state.practiceRecordingCapturing = false;
+    if (!state.freeRecording) {
+      engine.setRecordingListener(null);
+    }
+    updateStageRecordingIndicator();
+  }
+
+  function describeCurrentInputChannelLabel() {
+    if (state.inputMode !== "interface") {
+      return "マイク入力";
+    }
+    if (state.channelMode === "ch1") return "IF Ch 1";
+    if (state.channelMode === "ch2") return "IF Ch 2";
+    return "IF ミックス";
+  }
+
+  function syncFreeRecordingUI() {
+    if (!dom.freeRecordBtn || !dom.freeRecordBtnLabel) return;
+    const busy = state.running || state.starting || state.calibrating || state.freeRecordStarting;
+    dom.freeRecordBtn.disabled = !state.freeRecording && busy;
+    dom.freeRecordBtn.classList.toggle("is-recording", state.freeRecording);
+    dom.freeRecordBtnLabel.textContent = state.freeRecordStarting
+      ? "マイク準備中..."
+      : state.freeRecording
+        ? "録音を停止して保存"
+        : "フリー録音を開始";
+
+    if (dom.freeRecordStatusBar) {
+      dom.freeRecordStatusBar.classList.toggle("is-recording", state.freeRecording);
+    }
+    if (dom.freeRecordBadge) {
+      dom.freeRecordBadge.textContent = state.freeRecording ? "録音中" : "待機中";
+      dom.freeRecordBadge.className = state.freeRecording
+        ? "status-pill status-pill--danger"
+        : "status-pill status-pill--muted";
+    }
+    if (dom.freeRecordStatusText) {
+      if (state.freeRecording) {
+        dom.freeRecordStatusText.textContent = `${describeCurrentInputChannelLabel()} を録音中です。弾き終わったら「録音を停止して保存」を押してください。`;
+      } else if (state.running) {
+        dom.freeRecordStatusText.textContent = state.autoRecordEnabled
+          ? "練習セッションを自動録音中です（終了後にスコアカードと一覧で再生できます）。"
+          : "練習セッション中です（終了後にフリー録音が使えます）。";
+      } else {
+        dom.freeRecordStatusText.textContent = `現在の入力設定（${describeCurrentInputChannelLabel()}）で自由に弾いて録音・聞き返しできます。`;
+      }
+    }
+    if (dom.freeRecordTimer) {
+      const elapsed = state.freeRecorder ? state.freeRecorder.getDurationSec() : 0;
+      dom.freeRecordTimer.textContent = `${formatRecordingDuration(elapsed)} / ${formatRecordingDuration(
+        DEFAULT_MAX_RECORDING_SEC
+      )}`;
+    }
+  }
+
+  async function startFreeRecording() {
+    if (
+      state.freeRecording ||
+      state.freeRecordStarting ||
+      state.running ||
+      state.starting ||
+      state.calibrating
+    ) {
+      return;
+    }
+
+    hideNotice();
+    pauseOtherAudioPlayers(null);
+    state.freeRecordStarting = true;
+    syncFreeRecordingUI();
+
+    try {
+      const ready = await ensureAudioInputStarted();
+      if (!ready) {
+        return;
+      }
+
+      const sr = engine.audioContext?.sampleRate || 48000;
+      const recorder = createPcmRecorder({
+        sampleRate: sr,
+        maxDurationSec: DEFAULT_MAX_RECORDING_SEC,
+      });
+      let autoStopScheduled = false;
+
+      state.freeRecorder = recorder;
+      state.freeRecording = true;
+
+      engine.setRecordingListener(({ samples }) => {
+        if (!state.freeRecording || state.freeRecorder !== recorder) {
+          return;
+        }
+        const res = recorder.push(samples);
+        if (res.reachedLimit && !autoStopScheduled) {
+          autoStopScheduled = true;
+          setTimeout(() => {
+            if (state.freeRecording && state.freeRecorder === recorder) {
+              stopFreeRecording({ save: true, reachedLimit: true });
+            }
+          }, 0);
+        }
+      });
+
+      state.freeRecordTimer = setInterval(syncFreeRecordingUI, 250);
+    } finally {
+      state.freeRecordStarting = false;
+      syncFreeRecordingUI();
+    }
+  }
+
+  async function stopFreeRecording({ save = true, reachedLimit = false } = {}) {
+    if (state.freeRecordTimer !== null) {
+      clearInterval(state.freeRecordTimer);
+      state.freeRecordTimer = null;
+    }
+    const recorder = state.freeRecorder;
+    state.freeRecorder = null;
+    state.freeRecording = false;
+    if (!state.practiceRecorder) {
+      engine.setRecordingListener(null);
+    }
+    syncFreeRecordingUI();
+
+    if (!recorder || !save) {
+      recorder?.reset();
+      return;
+    }
+
+    const result = recorder.finish();
+    if (!result) {
+      showNotice("録音が短すぎるため保存しませんでした。少し弾いてから停止してみてください。");
+      return;
+    }
+
+    const record = {
+      id: `rec-free-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+      title: `フリー録音（${describeCurrentInputChannelLabel()}）`,
+      source: "free",
+      practiceMode: null,
+      bpm: null,
+      score: null,
+      durationSec: result.durationSec,
+      sampleRate: result.sampleRate,
+      sizeBytes: result.sizeBytes,
+      wavBytes: result.wavBytes,
+    };
+
+    try {
+      await recordingStore.save(record);
+      await loadAndRenderRecordings();
+      if (reachedLimit) {
+        showNotice("最大録音時間（3分）に達したため自動停止して保存しました。下のプレイヤーで再生できます。");
+      } else {
+        showNotice(
+          `録音を保存しました（${formatRecordingDuration(result.durationSec)} / ${formatBytes(
+            result.sizeBytes
+          )}）。下のプレイヤーで聞き返せます！`
+        );
+      }
+    } catch {
+      showNotice("録音の保存に失敗しました。不要な録音を削除してから再度お試しください。");
     }
   }
 
@@ -2430,7 +2980,9 @@ function initApp() {
           state.audioInputSeq === tunerStartSeq &&
           !state.running &&
           !state.starting &&
-          !state.calibrating
+          !state.calibrating &&
+          !state.freeRecording &&
+          !state.freeRecordStarting
         ) {
           state.audioInputSeq += 1;
           engine.stopInput();
@@ -2472,7 +3024,9 @@ function initApp() {
       state.tunerOpenedAudio &&
       !state.running &&
       !state.starting &&
-      !state.calibrating
+      !state.calibrating &&
+      !state.freeRecording &&
+      !state.freeRecordStarting
     ) {
       state.audioInputSeq += 1;
       engine.stopInput();
@@ -2706,7 +3260,13 @@ function initApp() {
         dom.tunerModalBackdrop.hidden
       ) {
         const tag = document.activeElement?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") {
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          tag === "BUTTON" ||
+          tag === "AUDIO"
+        ) {
           return;
         }
         e.preventDefault();
@@ -2732,6 +3292,7 @@ function initApp() {
         persistPrefs();
         loadDeviceLatencyForCurrentDevice();
         syncAudioControlsUI();
+        syncFreeRecordingUI();
       });
     }
 
@@ -2742,11 +3303,18 @@ function initApp() {
         engine.setChannelMode(nextCh);
         persistPrefs();
         syncInputModeUI();
+        syncFreeRecordingUI();
       });
     }
 
     dom.audioDeviceSelect.addEventListener("change", async () => {
-      if (state.running || state.starting || state.calibrating) {
+      if (
+        state.running ||
+        state.starting ||
+        state.calibrating ||
+        state.freeRecording ||
+        state.freeRecordStarting
+      ) {
         dom.audioDeviceSelect.value = state.deviceId;
         return;
       }
@@ -2787,10 +3355,12 @@ function initApp() {
         state.starting ||
         state.calibrating ||
         state.tunerOpen ||
-        state.tunerStarting
+        state.tunerStarting ||
+        state.freeRecording ||
+        state.freeRecordStarting
       ) {
         if (!micToggleBusy) {
-          showNotice("演奏中・チューナー使用中・キャリブレーション中はマイク確認を切り替えられません。");
+          showNotice("演奏中・録音中・チューナー使用中・キャリブレーション中はマイク確認を切り替えられません。");
         }
         return;
       }
@@ -2825,6 +3395,16 @@ function initApp() {
     dom.testInputBtn.addEventListener("click", toggleMicPreview);
     if (dom.requestMicPermissionBtn) {
       dom.requestMicPermissionBtn.addEventListener("click", async () => {
+        if (
+          state.running ||
+          state.starting ||
+          state.calibrating ||
+          state.freeRecording ||
+          state.freeRecordStarting
+        ) {
+          showNotice("演奏中・録音中・キャリブレーション中はマイク再初期化できません。");
+          return;
+        }
         dom.requestMicPermissionBtn.disabled = true;
         try {
           await ensureAudioInputStarted({ forceRestart: true });
@@ -2847,7 +3427,15 @@ function initApp() {
     });
 
     dom.runCalibrationBtn.addEventListener("click", async () => {
-      if (state.calibrating || state.running || state.starting) return;
+      if (
+        state.calibrating ||
+        state.running ||
+        state.starting ||
+        state.freeRecording ||
+        state.freeRecordStarting
+      ) {
+        return;
+      }
       state.calibrating = true;
       dom.runCalibrationBtn.disabled = true;
       dom.calibrationStatus.textContent =
@@ -3002,6 +3590,67 @@ function initApp() {
       });
     }
 
+    // Simple Recording & Playback events
+    if (dom.jumpRecordingsBtn && dom.recordingsPanel) {
+      dom.jumpRecordingsBtn.addEventListener("click", () => {
+        dom.recordingsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+
+    if (dom.autoRecordToggleBtn) {
+      dom.autoRecordToggleBtn.addEventListener("click", () => {
+        state.autoRecordEnabled = !state.autoRecordEnabled;
+        persistPrefs();
+        syncAutoRecordUI();
+        syncFreeRecordingUI();
+      });
+    }
+
+    if (dom.freeRecordBtn) {
+      dom.freeRecordBtn.addEventListener("click", () => {
+        if (state.freeRecording) {
+          stopFreeRecording({ save: true });
+        } else {
+          startFreeRecording();
+        }
+      });
+    }
+
+    if (dom.clearRecordingsBtn) {
+      dom.clearRecordingsBtn.addEventListener("click", async () => {
+        if (state.recordings.length === 0) return;
+        if (!window.confirm("ブラウザに保存されている録音をすべて削除しますか？")) {
+          return;
+        }
+        await recordingStore.clear();
+        clearScorecardRecording();
+        await loadAndRenderRecordings();
+        showNotice("保存済みの録音をすべて削除しました。");
+      });
+    }
+
+    if (dom.scorecardRecordingAudio) {
+      dom.scorecardRecordingAudio.addEventListener("play", () => {
+        pauseOtherAudioPlayers(dom.scorecardRecordingAudio);
+      });
+    }
+
+    if (dom.scorecardRecordingDownloadBtn) {
+      dom.scorecardRecordingDownloadBtn.addEventListener("click", () => {
+        const rec = state.scorecardRecording;
+        if (!rec) return;
+        triggerWavDownload(rec.wavBuffer || rec.wavBytes, rec.title, rec.createdAt);
+      });
+    }
+
+    window.addEventListener("pagehide", () => {
+      revokeRecordingListUrls();
+      if (state.scorecardAudioUrl) {
+        URL.revokeObjectURL(state.scorecardAudioUrl);
+        state.scorecardAudioUrl = null;
+      }
+    });
+
     // Guitar Tuner Modal events
     dom.openTunerModalBtn.addEventListener("click", () => {
       openTunerModal();
@@ -3118,6 +3767,8 @@ function initApp() {
   dom.loopSelect.value = state.loops;
   dom.difficultySelect.value = state.difficulty;
   syncAudioControlsUI();
+  syncAutoRecordUI();
+  syncFreeRecordingUI();
   renderTimelineGrid();
   updateChordStageForBar(0);
   renderCustomSequenceChips();
@@ -3126,6 +3777,7 @@ function initApp() {
   // Async background initializations
   checkBackendHealth();
   loadAndRenderHistory();
+  loadAndRenderRecordings();
   refreshAudioDevices();
 }
 

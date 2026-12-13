@@ -1,4 +1,4 @@
-const CACHE_NAME = "guitar-studio-v1";
+const CACHE_NAME = "guitar-studio-v2";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const CORE_ASSETS = [
   "./js/dsp.js",
   "./js/history-stats.js",
   "./js/music.js",
+  "./js/recorder.js",
   "./js/scoring.js",
   "./js/targets.js",
   "./js/tuner.js",
