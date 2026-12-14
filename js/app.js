@@ -30,9 +30,31 @@ import {
   buildHistoryExportPayload,
   parseImportedHistory,
 } from "./history-stats.js";
-import { buildWaitTargets, createWaitModeController } from "./wait-mode.js";
-import { rmsToDbfs, rmsToMeterPercent } from "./dsp.js";
-import { renderChromaticDiagram, renderFretDiagram } from "./diagrams.js";
+import {
+  buildWaitTargets,
+  createWaitModeController,
+  evaluateMultiNoteTarget,
+} from "./wait-mode.js";
+import {
+  ARPEGGIO_TAB_SONGS,
+  MAX_CUSTOM_TABS,
+  SAMPLE_ASCII_TAB,
+  buildChromaticBarSlots,
+  buildTabBarTargetsFromSong,
+  findTabSong,
+  formatBarsToAsciiTab,
+  normalizeBarSlots,
+  parseAsciiTab,
+  renderTabStaffSvg,
+  sanitizeCustomTabList,
+  tabNotesToMidis,
+} from "./tab-sheet.js";
+import { matchTargetNotes, rmsToDbfs, rmsToMeterPercent } from "./dsp.js";
+import {
+  renderChromaticDiagram,
+  renderFretDiagram,
+  renderTabNotesDiagram,
+} from "./diagrams.js";
 import {
   buildTargetsForBarCount,
   buildSingleBarTargets,
@@ -83,6 +105,7 @@ import {
 const PREFS_STORAGE_KEY = "guitar_practice_prefs_v1";
 const DEVICE_LATENCY_STORAGE_KEY = "guitar_practice_device_latency_v1";
 const LOCAL_HISTORY_STORAGE_KEY = "guitar_practice_history_v1";
+const CUSTOM_TABS_STORAGE_KEY = "guitar_practice_custom_tabs_v1";
 const MAX_LOCAL_HISTORY = 300;
 const MAX_VISIBLE_HISTORY_ROWS = 30;
 
@@ -115,19 +138,27 @@ export {
 function initApp() {
   const savedPrefs = readStorageJson(PREFS_STORAGE_KEY, {});
   const deviceLatencies = readStorageJson(DEVICE_LATENCY_STORAGE_KEY, {});
+  const savedCustomTabs = sanitizeCustomTabList(
+    readStorageJson(CUSTOM_TABS_STORAGE_KEY, []),
+    MAX_CUSTOM_TABS
+  );
 
   const initialPreset = PRESET_PROGRESSIONS[0];
 
   const state = {
     // Practice configuration
-    practiceMode: "chord", // "chord" | "stroke" | "chromatic"
+    practiceMode: "chord", // "chord" | "stroke" | "chromatic" | "tab"
     progressionId: initialPreset.id,
     progressionName: initialPreset.name,
     chords: [...initialPreset.chords],
     strokeBars: 4,
     chromaticPatternId: CHROMATIC_PATTERNS[0].id,
     chromaticStartFret: 1,
-    tabSongId: NURSERY_TAB_SONGS[0].id,
+    tabSongId: ARPEGGIO_TAB_SONGS[0].id,
+    customTabs: savedCustomTabs,
+    tabStaffBarIndex: 0,
+    tabStaffActiveSlot: null,
+    tabStaffSlotGrades: new Map(),
     bpm: initialPreset.defaultBpm,
     patternId: STRUM_PATTERNS[2].id, // 8ビート定番A default
     loops: "1", // "1" | "2" | "infinite"
@@ -237,6 +268,15 @@ function initApp() {
     chromaticFretSelect: document.getElementById("chromatic-fret-select"),
     tabSongGroup: document.getElementById("tab-song-group"),
     tabSongSelect: document.getElementById("tab-song-select"),
+    toggleTabEditorBtn: document.getElementById("toggle-tab-editor-btn"),
+    customTabEditor: document.getElementById("custom-tab-editor"),
+    customTabName: document.getElementById("custom-tab-name"),
+    customTabTextarea: document.getElementById("custom-tab-textarea"),
+    customTabStatus: document.getElementById("custom-tab-status"),
+    customTabSampleBtn: document.getElementById("custom-tab-sample-btn"),
+    customTabCopyBtn: document.getElementById("custom-tab-copy-btn"),
+    customTabDeleteBtn: document.getElementById("custom-tab-delete-btn"),
+    customTabSaveBtn: document.getElementById("custom-tab-save-btn"),
     patternSelectGroup: document.getElementById("pattern-select-group"),
 
     progressionSelect: document.getElementById("progression-select"),
@@ -282,6 +322,9 @@ function initApp() {
 
     timelinePatternName: document.getElementById("timeline-pattern-name"),
     timelineBpmBadge: document.getElementById("timeline-bpm-badge"),
+    tabStaffWrap: document.getElementById("tab-staff-wrap"),
+    tabStaffContainer: document.getElementById("tab-staff-container"),
+    timelineTrack: document.getElementById("timeline-track"),
     timelinePlayhead: document.getElementById("timeline-playhead"),
     timelineSlots: document.getElementById("timeline-slots"),
 
@@ -827,13 +870,43 @@ function initApp() {
 
     if (dom.tabSongSelect) {
       clearElement(dom.tabSongSelect);
+
+      const arpGroup = document.createElement("optgroup");
+      arpGroup.label = "アルペジオ基礎";
+      for (const song of ARPEGGIO_TAB_SONGS) {
+        const opt = document.createElement("option");
+        opt.value = song.id;
+        opt.textContent = song.name;
+        arpGroup.appendChild(opt);
+      }
+      dom.tabSongSelect.appendChild(arpGroup);
+
+      const nurseryGroup = document.createElement("optgroup");
+      nurseryGroup.label = "童謡・民謡（パブリックドメイン）";
       for (const song of NURSERY_TAB_SONGS) {
         const opt = document.createElement("option");
         opt.value = song.id;
         opt.textContent = song.name;
-        dom.tabSongSelect.appendChild(opt);
+        nurseryGroup.appendChild(opt);
       }
+      dom.tabSongSelect.appendChild(nurseryGroup);
+
+      if (state.customTabs.length > 0) {
+        const customGroup = document.createElement("optgroup");
+        customGroup.label = "カスタムTAB（保存済み）";
+        for (const song of state.customTabs) {
+          const opt = document.createElement("option");
+          opt.value = song.id;
+          opt.textContent = `★ ${song.name}`;
+          customGroup.appendChild(opt);
+        }
+        dom.tabSongSelect.appendChild(customGroup);
+      }
+
+      const resolved = findTabSong(state.tabSongId, state.customTabs);
+      state.tabSongId = resolved.id;
       dom.tabSongSelect.value = state.tabSongId;
+      syncCustomTabDeleteButton();
     }
 
     // Build 16-chord palette
@@ -950,13 +1023,99 @@ function initApp() {
       );
     }
     if (state.practiceMode === "tab") {
-      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      const song = findTabSong(state.tabSongId, state.customTabs);
       return song.bars.map((barNotes, idx) => {
-        const first = barNotes.find(Boolean);
+        const chordLabel = song.barChords?.[idx];
+        if (chordLabel) {
+          return `${idx + 1}小節 (${chordLabel})`;
+        }
+        const slots = normalizeBarSlots(barNotes);
+        const firstNotes = slots.find(Boolean);
+        const first = firstNotes?.[0];
         return first ? `${idx + 1}小節 (${first[0]}弦${first[1]}F)` : `${idx + 1}小節`;
       });
     }
     return state.chords;
+  }
+
+  function persistCustomTabs() {
+    writeStorageJson(CUSTOM_TABS_STORAGE_KEY, state.customTabs);
+  }
+
+  function syncCustomTabDeleteButton() {
+    if (!dom.customTabDeleteBtn) return;
+    const isCustomSelected = state.customTabs.some((t) => t.id === state.tabSongId);
+    dom.customTabDeleteBtn.hidden = !isCustomSelected;
+  }
+
+  function previewCustomTabDraft() {
+    if (!dom.customTabTextarea || !dom.customTabStatus) return;
+    const raw = dom.customTabTextarea.value;
+    if (!raw.trim()) {
+      dom.customTabStatus.textContent =
+        "ネットや練習メモの6行TABを貼り付けて「保存して使う」を押すと、そのまま6弦譜面＆待ってあげるモードで練習できます。";
+      return;
+    }
+    const parsed = parseAsciiTab(raw, { name: dom.customTabName?.value || "カスタムTAB" });
+    if (parsed.ok) {
+      dom.customTabStatus.textContent = `✓ ${parsed.barCount}小節・${parsed.noteCount}音を認識しました（「保存して使う」で練習できます）`;
+    } else {
+      dom.customTabStatus.textContent = `⚠ ${parsed.error}`;
+    }
+  }
+
+  function renderTabStaffForState(barIndex = state.tabStaffBarIndex, { activeSlot = state.tabStaffActiveSlot, playheadRatio = null } = {}) {
+    if (!dom.tabStaffWrap || !dom.tabStaffContainer || !dom.timelineTrack) return;
+    const useStaff = state.practiceMode === "tab" || state.practiceMode === "chromatic";
+    dom.tabStaffWrap.hidden = !useStaff;
+    dom.timelineTrack.hidden = useStaff;
+    if (!useStaff) return;
+
+    state.tabStaffBarIndex = barIndex;
+    state.tabStaffActiveSlot = activeSlot;
+
+    const finite = state.loops !== "infinite";
+    if (state.practiceMode === "tab") {
+      const song = findTabSong(state.tabSongId, state.customTabs);
+      const totalBars = finite ? song.bars.length * Number(state.loops) : Infinity;
+      const curIdx = barIndex % song.bars.length;
+      const nextIdx = (barIndex + 1) % song.bars.length;
+      const hasNext = !finite || barIndex + 1 < totalBars;
+
+      renderTabStaffSvg(dom.tabStaffContainer, {
+        currentBarSlots: normalizeBarSlots(song.bars[curIdx]),
+        nextBarSlots: hasNext ? normalizeBarSlots(song.bars[nextIdx]) : null,
+        currentBarNumber: barIndex + 1,
+        nextBarNumber: hasNext ? barIndex + 2 : null,
+        currentChordLabel: song.barChords?.[curIdx] || "",
+        nextChordLabel: hasNext ? song.barChords?.[nextIdx] || "" : "",
+        activeSlot,
+        slotGrades: state.tabStaffSlotGrades,
+        playheadRatio,
+      });
+      return;
+    }
+
+    const pat =
+      CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
+    const totalBars = finite ? pat.bars.length * Number(state.loops) : Infinity;
+    const hasNext = !finite || barIndex + 1 < totalBars;
+    const curDef = pat.bars[barIndex % pat.bars.length];
+    const nextDef = pat.bars[(barIndex + 1) % pat.bars.length];
+
+    renderTabStaffSvg(dom.tabStaffContainer, {
+      currentBarSlots: buildChromaticBarSlots(state.chromaticPatternId, state.chromaticStartFret, barIndex),
+      nextBarSlots: hasNext
+        ? buildChromaticBarSlots(state.chromaticPatternId, state.chromaticStartFret, barIndex + 1)
+        : null,
+      currentBarNumber: barIndex + 1,
+      nextBarNumber: hasNext ? barIndex + 2 : null,
+      currentChordLabel: `${curDef.stringNumber}弦`,
+      nextChordLabel: hasNext ? `${nextDef.stringNumber}弦` : "",
+      activeSlot,
+      slotGrades: state.tabStaffSlotGrades,
+      playheadRatio,
+    });
   }
 
   function syncPracticeModeUI() {
@@ -978,6 +1137,12 @@ function initApp() {
     if (!isChord && dom.customEditor) {
       dom.customEditor.hidden = true;
       dom.toggleEditorBtn.setAttribute("aria-expanded", "false");
+    }
+    if (!isTab && dom.customTabEditor) {
+      dom.customTabEditor.hidden = true;
+      if (dom.toggleTabEditorBtn) {
+        dom.toggleTabEditorBtn.setAttribute("aria-expanded", "false");
+      }
     }
 
     populateSelectors();
@@ -1010,74 +1175,25 @@ function initApp() {
   function renderTimelineGrid(barIndex = 0) {
     dom.timelineBpmBadge.textContent = `${state.bpm} BPM`;
     clearElement(dom.timelineSlots);
+    state.tabStaffSlotGrades.clear();
 
     if (state.practiceMode === "chromatic") {
       const pat =
         CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
       const barDef = pat.bars[barIndex % pat.bars.length];
-      dom.timelinePatternName.textContent = `${pat.name}（${barDef.stringNumber}弦・4分音符）`;
-
-      for (let slot = 0; slot < 8; slot += 1) {
-        const isBeat = slot % 2 === 0;
-        const beat = Math.floor(slot / 2);
-        const fret = isBeat ? state.chromaticStartFret + barDef.offsets[beat] : null;
-        const cell = document.createElement("div");
-        cell.className = `timeline-slot ${isBeat ? "timeline-slot--target" : "timeline-slot--rest"}`;
-        cell.dataset.slot = String(slot);
-
-        const subbeat = document.createElement("span");
-        subbeat.className = "slot-subbeat";
-        subbeat.textContent = SUBBEAT_LABELS[slot];
-
-        const arrow = document.createElement("span");
-        arrow.className = isBeat ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
-        arrow.textContent = isBeat ? `${fret}F` : "・";
-
-        const badge = document.createElement("span");
-        badge.className = "slot-badge";
-        badge.dataset.slotBadge = String(slot);
-
-        cell.appendChild(subbeat);
-        cell.appendChild(arrow);
-        cell.appendChild(badge);
-        dom.timelineSlots.appendChild(cell);
-      }
+      dom.timelinePatternName.textContent = `${pat.name}（${barDef.stringNumber}弦・6弦TAB譜面）`;
+      renderTabStaffForState(barIndex, { activeSlot: null, playheadRatio: null });
       return;
     }
 
     if (state.practiceMode === "tab") {
-      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
-      const barNotes = song.bars[barIndex % song.bars.length];
-      dom.timelinePatternName.textContent = `${song.name}（単音TAB）`;
-
-      for (let slot = 0; slot < 8; slot += 1) {
-        const isBeat = slot % 2 === 0;
-        const beat = Math.floor(slot / 2);
-        const note = isBeat ? barNotes[beat] : null;
-        const cell = document.createElement("div");
-        cell.className = `timeline-slot ${note ? "timeline-slot--target" : "timeline-slot--rest"}`;
-        cell.dataset.slot = String(slot);
-
-        const subbeat = document.createElement("span");
-        subbeat.className = "slot-subbeat";
-        subbeat.textContent = SUBBEAT_LABELS[slot];
-
-        const arrow = document.createElement("span");
-        arrow.className = note ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
-        arrow.textContent = note ? `${note[0]}弦${note[1]}F` : "・";
-
-        const badge = document.createElement("span");
-        badge.className = "slot-badge";
-        badge.dataset.slotBadge = String(slot);
-
-        cell.appendChild(subbeat);
-        cell.appendChild(arrow);
-        cell.appendChild(badge);
-        dom.timelineSlots.appendChild(cell);
-      }
+      const song = findTabSong(state.tabSongId, state.customTabs);
+      dom.timelinePatternName.textContent = `${song.name}（6弦TAB譜面）`;
+      renderTabStaffForState(barIndex, { activeSlot: null, playheadRatio: null });
       return;
     }
 
+    renderTabStaffForState(barIndex, { activeSlot: null, playheadRatio: null });
     const pattern = findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0];
     dom.timelinePatternName.textContent = `${pattern.name}（${pattern.label}）`;
 
@@ -1112,14 +1228,23 @@ function initApp() {
   }
 
   function clearTimelineSlotBadges() {
+    state.tabStaffSlotGrades.clear();
     const badges = dom.timelineSlots.querySelectorAll("[data-slot-badge]");
     for (const badge of badges) {
       badge.textContent = "";
       badge.className = "slot-badge";
     }
+    if (state.practiceMode === "tab" || state.practiceMode === "chromatic") {
+      renderTabStaffForState(state.tabStaffBarIndex, { activeSlot: state.tabStaffActiveSlot });
+    }
   }
 
   function setTimelineSlotBadge(slotInBar, grade) {
+    if (state.practiceMode === "tab" || state.practiceMode === "chromatic") {
+      state.tabStaffSlotGrades.set(slotInBar, grade);
+      renderTabStaffForState(state.tabStaffBarIndex, { activeSlot: state.tabStaffActiveSlot });
+      return;
+    }
     const badge = dom.timelineSlots.querySelector(`[data-slot-badge="${slotInBar}"]`);
     if (!badge) return;
     if (grade === "PERFECT") {
@@ -1150,40 +1275,7 @@ function initApp() {
       : `${barIndex + 1} 小節目（無限）`;
 
     if (state.practiceMode === "stroke") {
-      if (state.practiceMode === "tab") {
-      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
-      const barNotes = song.bars[barIndex % song.bars.length];
-      dom.timelinePatternName.textContent = `${song.name}（単音TAB）`;
-
-      for (let slot = 0; slot < 8; slot += 1) {
-        const isBeat = slot % 2 === 0;
-        const beat = Math.floor(slot / 2);
-        const note = isBeat ? barNotes[beat] : null;
-        const cell = document.createElement("div");
-        cell.className = `timeline-slot ${note ? "timeline-slot--target" : "timeline-slot--rest"}`;
-        cell.dataset.slot = String(slot);
-
-        const subbeat = document.createElement("span");
-        subbeat.className = "slot-subbeat";
-        subbeat.textContent = SUBBEAT_LABELS[slot];
-
-        const arrow = document.createElement("span");
-        arrow.className = note ? "slot-arrow slot-arrow--down" : "slot-arrow slot-arrow--rest";
-        arrow.textContent = note ? `${note[0]}弦${note[1]}F` : "・";
-
-        const badge = document.createElement("span");
-        badge.className = "slot-badge";
-        badge.dataset.slotBadge = String(slot);
-
-        cell.appendChild(subbeat);
-        cell.appendChild(arrow);
-        cell.appendChild(badge);
-        dom.timelineSlots.appendChild(cell);
-      }
-      return;
-    }
-
-    const pattern = findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0];
+      const pattern = findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0];
       dom.currentChordName.textContent = "ストローク";
       dom.currentChordHint.textContent = `左手で弦を軽くミュート（または開放弦）にして「${pattern.label}」のリズムに集中しましょう`;
       clearElement(dom.currentChordDiagram);
@@ -1225,28 +1317,52 @@ function initApp() {
     }
 
     if (state.practiceMode === "tab") {
-      const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
-      const barNotes = song.bars[barIndex % song.bars.length];
-      const nextNotes = song.bars[(barIndex + 1) % song.bars.length];
-      const formatBarTab = (notes) =>
-        notes.map((n) => (n ? `${n[0]}弦${n[1]}F` : "休")).join(" → ");
+      const song = findTabSong(state.tabSongId, state.customTabs);
+      const curIdx = barIndex % song.bars.length;
+      const nextIdx = (barIndex + 1) % song.bars.length;
+      const afterIdx = (barIndex + 2) % song.bars.length;
+      const barSlots = normalizeBarSlots(song.bars[curIdx]);
+      const nextSlots = normalizeBarSlots(song.bars[nextIdx]);
+      const afterSlots = normalizeBarSlots(song.bars[afterIdx]);
+      const formatBarTab = (slots) => {
+        const items = [];
+        for (const notes of slots) {
+          if (!notes) continue;
+          items.push(notes.map(([s, f]) => `${s}弦${f}F`).join("+"));
+        }
+        return items.length > 0 ? items.slice(0, 8).join(" → ") : "休";
+      };
       const hasNext = !finite || barIndex + 1 < totalBars;
       const hasAfter = !finite || barIndex + 2 < totalBars;
-      const afterNotes = song.bars[(barIndex + 2) % song.bars.length];
+      const curChord = song.barChords?.[curIdx];
+      const nextChord = song.barChords?.[nextIdx];
+      const afterChord = song.barChords?.[afterIdx];
 
-      dom.currentChordName.textContent = song.name.split("（")[0];
-      dom.currentChordHint.textContent = `この小節のTAB: ${formatBarTab(barNotes)}`;
-      const firstNote = barNotes.find(Boolean) ?? [2, 1];
-      renderChromaticDiagram(
-        dom.currentChordDiagram,
-        firstNote[0],
-        1,
-        barNotes.filter((n) => n && n[0] === firstNote[0] && n[1] >= 1).map((n) => n[1])
-      );
+      dom.currentChordName.textContent = curChord || song.name.split("（")[0];
+      dom.currentChordHint.textContent = `この小節のTAB: ${formatBarTab(barSlots)}`;
+      const firstNotes = barSlots.find(Boolean) ?? [[2, 1]];
+      if (firstNotes.length > 1) {
+        renderTabNotesDiagram(dom.currentChordDiagram, firstNotes);
+      } else {
+        const firstNote = firstNotes[0];
+        const sameStringFrets = [];
+        for (const notes of barSlots) {
+          if (!notes) continue;
+          for (const [s, f] of notes) {
+            if (s === firstNote[0] && f >= 1) sameStringFrets.push(f);
+          }
+        }
+        renderChromaticDiagram(
+          dom.currentChordDiagram,
+          firstNote[0],
+          firstNote[1] > 4 ? firstNote[1] - 1 : 1,
+          sameStringFrets
+        );
+      }
 
-      dom.nextChordName.textContent = hasNext ? formatBarTab(nextNotes) : "END";
+      dom.nextChordName.textContent = hasNext ? nextChord || formatBarTab(nextSlots) : "END";
       clearElement(dom.nextChordDiagram);
-      dom.afterNextChordName.textContent = hasAfter ? formatBarTab(afterNotes) : "—";
+      dom.afterNextChordName.textContent = hasAfter ? afterChord || formatBarTab(afterSlots) : "—";
       renderProgressionStrip(barIndex);
       return;
     }
@@ -1318,6 +1434,7 @@ function initApp() {
     if (dom.chromaticPatternSelect) dom.chromaticPatternSelect.disabled = disabled;
     if (dom.chromaticFretSelect) dom.chromaticFretSelect.disabled = disabled;
     if (dom.tabSongSelect) dom.tabSongSelect.disabled = disabled;
+    if (dom.toggleTabEditorBtn) dom.toggleTabEditorBtn.disabled = disabled;
     dom.bpmSlider.disabled = disabled;
     dom.bpmNumber.disabled = disabled;
     dom.bpmDecBtn.disabled = disabled;
@@ -1419,24 +1536,41 @@ function initApp() {
       setTimelineSlotBadge(sameBarClearedSlot, "PERFECT");
     }
 
-    const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
-    slotEls.forEach((el, idx) => {
-      el.classList.toggle("is-current-slot", idx === target.slotInBar);
-    });
+    if (run.practiceMode === "tab" || run.practiceMode === "chromatic") {
+      renderTabStaffForState(target.barIndex, {
+        activeSlot: target.slotInBar,
+        playheadRatio: null,
+      });
+    } else {
+      const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
+      slotEls.forEach((el, idx) => {
+        el.classList.toggle("is-current-slot", idx === target.slotInBar);
+      });
+    }
 
     if (target.kind === "note") {
       dom.currentChordName.textContent = target.label;
-      dom.currentChordHint.textContent =
-        target.fret === 0
-          ? `${target.stringNumber}弦の開放弦（0フレット）を鳴らすと自動で次へ進みます`
-          : `${target.stringNumber}弦 ${target.fret}フレットを鳴らすと自動で次へ進みます`;
-      const baseFret = target.fret > 4 ? target.fret - 1 : 1;
-      renderChromaticDiagram(
-        dom.currentChordDiagram,
-        target.stringNumber,
-        baseFret,
-        target.fret >= 1 ? [target.fret] : []
-      );
+      const stackedNotes =
+        Array.isArray(target.notes) && target.notes.length > 1 ? target.notes : null;
+      if (stackedNotes) {
+        const desc = stackedNotes
+          .map(([s, f]) => (f === 0 ? `${s}弦開放(0F)` : `${s}弦${f}F`))
+          .join("・");
+        dom.currentChordHint.textContent = `${desc} を同時に鳴らすと自動で次へ進みます`;
+        renderTabNotesDiagram(dom.currentChordDiagram, stackedNotes);
+      } else {
+        dom.currentChordHint.textContent =
+          target.fret === 0
+            ? `${target.stringNumber}弦の開放弦（0フレット）を鳴らすと自動で次へ進みます`
+            : `${target.stringNumber}弦 ${target.fret}フレットを鳴らすと自動で次へ進みます`;
+        const baseFret = target.fret > 4 ? target.fret - 1 : 1;
+        renderChromaticDiagram(
+          dom.currentChordDiagram,
+          target.stringNumber,
+          baseFret,
+          target.fret >= 1 ? [target.fret] : []
+        );
+      }
     } else if (target.kind === "strum") {
       const arrow = target.direction === "U" ? "↑ アップ" : "↓ ダウン";
       if (run.practiceMode === "stroke") {
@@ -1562,7 +1696,8 @@ function initApp() {
       );
     }
     if (run.practiceMode === "tab") {
-      return buildSingleTabBarTargets(run.tabSongId, run.bpm, barIndex, totalBars);
+      const song = run.tabSong || findTabSong(run.tabSongId, state.customTabs);
+      return buildTabBarTargetsFromSong(song, run.bpm, barIndex, totalBars);
     }
     return buildSingleBarTargets(run.chords, run.patternId, run.bpm, barIndex, totalBars);
   }
@@ -1636,30 +1771,70 @@ function initApp() {
       bestMatch?.target?.chord || strum.targetChord || run.chords[run.currentBarIndex % run.chords.length];
 
     if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
+      const targetNotes = bestMatch?.target?.notes;
+      const isMultiNoteTarget = Array.isArray(targetNotes) && targetNotes.length > 1;
       const targetFreq = bestMatch?.target?.targetFreqHz ?? null;
       const minRms = Math.min(0.008, Math.max(0.003, state.noiseGate * 0.35));
-      const pitch =
-        chromaticRingFilled >= 2048
-          ? detectPitchYin(chromaticRing, chromaticSampleRate, { minRms })
-          : null;
-      if (pitch) {
-        const noteInfo = frequencyToNoteInfo(pitch.frequency, 440, false);
-        resolvedDetected = noteInfo ? noteInfo.noteName : `${Math.round(pitch.frequency)}Hz`;
-        if (targetFreq) {
-          const centsDiff = Math.abs(1200 * Math.log2(pitch.frequency / targetFreq));
-          if (centsDiff <= 40) {
-            resolvedChordStatus = "OK";
-          } else if (centsDiff <= 90) {
-            resolvedChordStatus = "CLOSE";
-          } else {
-            resolvedChordStatus = "WRONG";
+
+      if (isMultiNoteTarget) {
+        const targetMidis = tabNotesToMidis(targetNotes);
+        const maxTargetMidi = targetMidis.length > 0 ? Math.max(...targetMidis) : 76;
+        let bestEval = null;
+
+        if (chromaticRingFilled >= 2048) {
+          bestEval = evaluateMultiNoteTarget(chromaticRing, chromaticSampleRate, targetNotes, {
+            minRms,
+            toleranceCents: 65,
+          });
+        }
+        if (strum.chroma && maxTargetMidi <= 76) {
+          const chromaEval = matchTargetNotes(strum.chroma, targetMidis);
+          const statusRank = { OK: 2, CLOSE: 1, WRONG: 0 };
+          if (
+            !bestEval ||
+            statusRank[chromaEval.status] > statusRank[bestEval.status] ||
+            (statusRank[chromaEval.status] === statusRank[bestEval.status] &&
+              chromaEval.targetScore > bestEval.targetScore)
+          ) {
+            bestEval = {
+              status: chromaEval.status,
+              detectedLabel: chromaEval.detectedLabel || chromaEval.bestChord || "不明",
+              targetScore: chromaEval.targetScore,
+            };
           }
+        }
+
+        if (bestEval) {
+          resolvedChordStatus = bestEval.status;
+          resolvedDetected = bestEval.detectedLabel || "不明";
         } else {
-          resolvedChordStatus = null;
+          resolvedDetected = "音程不明";
+          resolvedChordStatus = "WRONG";
         }
       } else {
-        resolvedDetected = "音程不明";
-        resolvedChordStatus = targetFreq ? "WRONG" : null;
+        const pitch =
+          chromaticRingFilled >= 2048
+            ? detectPitchYin(chromaticRing, chromaticSampleRate, { minRms })
+            : null;
+        if (pitch) {
+          const noteInfo = frequencyToNoteInfo(pitch.frequency, 440, false);
+          resolvedDetected = noteInfo ? noteInfo.noteName : `${Math.round(pitch.frequency)}Hz`;
+          if (targetFreq) {
+            const centsDiff = Math.abs(1200 * Math.log2(pitch.frequency / targetFreq));
+            if (centsDiff <= 40) {
+              resolvedChordStatus = "OK";
+            } else if (centsDiff <= 90) {
+              resolvedChordStatus = "CLOSE";
+            } else {
+              resolvedChordStatus = "WRONG";
+            }
+          } else {
+            resolvedChordStatus = null;
+          }
+        } else {
+          resolvedDetected = "音程不明";
+          resolvedChordStatus = targetFreq ? "WRONG" : null;
+        }
       }
     } else if (run.practiceMode === "stroke") {
       resolvedChordStatus = null;
@@ -1745,15 +1920,37 @@ function initApp() {
 
       if (run.infiniteLoop || barIndex < run.totalBars) {
         const elapsedInBarMs = elapsedMs - barIndex * run.barDurationMs;
-        const pct = clamp((elapsedInBarMs / run.barDurationMs) * 100, 0, 100);
-        dom.timelinePlayhead.classList.add("is-visible");
-        dom.timelinePlayhead.style.left = `${pct}%`;
-
+        const ratio = clamp(elapsedInBarMs / run.barDurationMs, 0, 1);
+        const pct = ratio * 100;
         const currentSlot = clamp(Math.floor(elapsedInBarMs / run.slotMs), 0, 7);
-        const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
-        slotEls.forEach((el, idx) => {
-          el.classList.toggle("is-current-slot", idx === currentSlot);
-        });
+
+        if (run.practiceMode === "tab" || run.practiceMode === "chromatic") {
+          if (barIndex === run.currentBarIndex) {
+            if (state.tabStaffActiveSlot !== currentSlot) {
+              renderTabStaffForState(barIndex, { activeSlot: currentSlot, playheadRatio: ratio });
+            } else {
+              const line = dom.tabStaffContainer?.querySelector(".tab-staff-playhead");
+              if (line) {
+                const hasNext = run.infiniteLoop || barIndex + 1 < run.totalBars;
+                const bar1Start = 76;
+                const bar1Width = hasNext ? 350 : 374;
+                const px = (bar1Start + ratio * (bar1Width - 16)).toFixed(1);
+                line.setAttribute("x1", px);
+                line.setAttribute("x2", px);
+              } else {
+                renderTabStaffForState(barIndex, { activeSlot: currentSlot, playheadRatio: ratio });
+              }
+            }
+          }
+        } else {
+          dom.timelinePlayhead.classList.add("is-visible");
+          dom.timelinePlayhead.style.left = `${pct}%`;
+
+          const slotEls = dom.timelineSlots.querySelectorAll(".timeline-slot");
+          slotEls.forEach((el, idx) => {
+            el.classList.toggle("is-current-slot", idx === currentSlot);
+          });
+        }
 
         // Mark passed target slots in the visible bar as MISS only after chord capture & latency window
         if (barIndex === run.currentBarIndex) {
@@ -1810,9 +2007,15 @@ function initApp() {
         return;
       }
 
-      // Close custom editor if open
+      // Close custom editors if open
       dom.customEditor.hidden = true;
       dom.toggleEditorBtn.setAttribute("aria-expanded", "false");
+      if (dom.customTabEditor) {
+        dom.customTabEditor.hidden = true;
+        if (dom.toggleTabEditorBtn) {
+          dom.toggleTabEditorBtn.setAttribute("aria-expanded", "false");
+        }
+      }
       dom.progressionSelect.value = state.progressionId;
 
       const infiniteLoop = state.loops === "infinite";
@@ -1823,8 +2026,7 @@ function initApp() {
       const barDurationMs = 8 * slotMs;
       const chromaticPat =
         CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
-      const tabSong =
-        NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId) ?? NURSERY_TAB_SONGS[0];
+      const tabSong = findTabSong(state.tabSongId, state.customTabs);
 
       const run = {
         practiceMode: state.practiceMode,
@@ -1835,7 +2037,7 @@ function initApp() {
                 state.practiceMode === "chromatic"
                   ? state.chromaticPatternId
                   : state.practiceMode === "tab"
-                    ? state.tabSongId
+                    ? tabSong.id
                     : state.patternId
               }`,
         progressionName:
@@ -1849,7 +2051,8 @@ function initApp() {
         chords: [...modeBars],
         chromaticPatternId: state.chromaticPatternId,
         chromaticStartFret: state.chromaticStartFret,
-        tabSongId: state.tabSongId,
+        tabSongId: tabSong.id,
+        tabSong,
         bpm: state.bpm,
         patternId: state.patternId,
         loops: state.loops,
@@ -1881,6 +2084,7 @@ function initApp() {
           chromaticPatternId: run.chromaticPatternId,
           chromaticStartFret: run.chromaticStartFret,
           tabSongId: run.tabSongId,
+          tabSong: run.tabSong,
         });
         if (waitTargets.length > 0) {
           run.waitMode = true;
@@ -3708,12 +3912,104 @@ function initApp() {
     if (dom.tabSongSelect) {
       dom.tabSongSelect.addEventListener("change", () => {
         state.tabSongId = dom.tabSongSelect.value;
-        const song = NURSERY_TAB_SONGS.find((s) => s.id === state.tabSongId);
+        const song = findTabSong(state.tabSongId, state.customTabs);
         if (song && Number.isFinite(song.defaultBpm)) {
           setBpm(song.defaultBpm);
         }
+        syncCustomTabDeleteButton();
         renderTimelineGrid(0);
         updateChordStageForBar(0);
+      });
+    }
+
+    // Custom ASCII TAB editor events
+    if (dom.toggleTabEditorBtn && dom.customTabEditor) {
+      dom.toggleTabEditorBtn.addEventListener("click", () => {
+        if (state.running || state.starting) return;
+        const opening = dom.customTabEditor.hidden;
+        dom.customTabEditor.hidden = !opening;
+        dom.toggleTabEditorBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+        if (opening) {
+          const activeCustom = state.customTabs.find((t) => t.id === state.tabSongId);
+          if (activeCustom) {
+            dom.customTabName.value = activeCustom.name;
+            dom.customTabTextarea.value = formatBarsToAsciiTab(activeCustom.bars, 2);
+          } else if (!dom.customTabTextarea.value.trim()) {
+            dom.customTabName.value = "";
+          }
+          syncCustomTabDeleteButton();
+          previewCustomTabDraft();
+        }
+      });
+    }
+
+    if (dom.customTabTextarea) {
+      dom.customTabTextarea.addEventListener("input", previewCustomTabDraft);
+    }
+
+    if (dom.customTabSampleBtn && dom.customTabTextarea) {
+      dom.customTabSampleBtn.addEventListener("click", () => {
+        if (dom.customTabName && !dom.customTabName.value.trim()) {
+          dom.customTabName.value = "王道4コード アルペジオ（サンプル）";
+        }
+        dom.customTabTextarea.value = SAMPLE_ASCII_TAB;
+        previewCustomTabDraft();
+      });
+    }
+
+    if (dom.customTabCopyBtn && dom.customTabTextarea) {
+      dom.customTabCopyBtn.addEventListener("click", () => {
+        const currentSong = findTabSong(state.tabSongId, state.customTabs);
+        if (dom.customTabName) {
+          dom.customTabName.value = `${currentSong.name.slice(0, 32)}（編集）`;
+        }
+        dom.customTabTextarea.value = formatBarsToAsciiTab(currentSong.bars, 2);
+        previewCustomTabDraft();
+      });
+    }
+
+    if (dom.customTabSaveBtn && dom.customTabTextarea) {
+      dom.customTabSaveBtn.addEventListener("click", () => {
+        const name = (dom.customTabName?.value || "").trim() || "カスタムTAB";
+        const parsed = parseAsciiTab(dom.customTabTextarea.value, {
+          name,
+          defaultBpm: state.bpm,
+        });
+        if (!parsed.ok || !parsed.song) {
+          showNotice(parsed.error || "TAB譜面の解析に失敗しました。");
+          previewCustomTabDraft();
+          return;
+        }
+        state.customTabs = [parsed.song, ...state.customTabs].slice(0, MAX_CUSTOM_TABS);
+        persistCustomTabs();
+        state.tabSongId = parsed.song.id;
+        populateSelectors();
+        renderTimelineGrid(0);
+        updateChordStageForBar(0);
+        dom.customTabEditor.hidden = true;
+        if (dom.toggleTabEditorBtn) {
+          dom.toggleTabEditorBtn.setAttribute("aria-expanded", "false");
+        }
+        showNotice(
+          `カスタムTAB「${parsed.song.name}」（${parsed.barCount}小節・${parsed.noteCount}音）を保存しました！`
+        );
+      });
+    }
+
+    if (dom.customTabDeleteBtn) {
+      dom.customTabDeleteBtn.addEventListener("click", () => {
+        const target = state.customTabs.find((t) => t.id === state.tabSongId);
+        if (!target) return;
+        if (!window.confirm(`カスタムTAB「${target.name}」を削除しますか？`)) {
+          return;
+        }
+        state.customTabs = state.customTabs.filter((t) => t.id !== target.id);
+        persistCustomTabs();
+        state.tabSongId = ARPEGGIO_TAB_SONGS[0].id;
+        populateSelectors();
+        renderTimelineGrid(0);
+        updateChordStageForBar(0);
+        showNotice(`カスタムTAB「${target.name}」を削除しました。`);
       });
     }
 
@@ -3789,6 +4085,7 @@ function initApp() {
 
     dom.loopSelect.addEventListener("change", () => {
       state.loops = dom.loopSelect.value;
+      renderTimelineGrid(0);
       updateChordStageForBar(0);
     });
 
@@ -4113,11 +4410,13 @@ function initApp() {
         const local = getLocalHistory();
         const remote = await fetchHistory(200);
         const merged = remote.ok ? mergeHistories(remote.items, local, MAX_LOCAL_HISTORY) : local;
-        if (merged.length === 0) {
-          showNotice("書き出せる練習データがありません。1回以上練習してからお試しください。");
+        if (merged.length === 0 && state.customTabs.length === 0) {
+          showNotice("書き出せる練習データがありません。1回以上練習するかカスタムTABを保存してからお試しください。");
           return;
         }
-        const payload = buildHistoryExportPayload(merged);
+        const payload = buildHistoryExportPayload(merged, new Date(), {
+          customTabs: state.customTabs,
+        });
         const blob = new Blob([JSON.stringify(payload, null, 2)], {
           type: "application/json",
         });
@@ -4130,8 +4429,10 @@ function initApp() {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const tabNote =
+          state.customTabs.length > 0 ? `＋カスタムTAB ${state.customTabs.length}件` : "";
         showNotice(
-          `${merged.length}件（${payload.summary.practicedDays}日分）の練習データを JSON 書き出ししました。`
+          `${merged.length}件（${payload.summary.practicedDays}日分）の練習データ${tabNote}を JSON 書き出ししました。`
         );
       });
     }
@@ -4153,6 +4454,18 @@ function initApp() {
           }
           const merged = mergeHistories(parsed.items, getLocalHistory(), MAX_LOCAL_HISTORY);
           writeStorageJson(LOCAL_HISTORY_STORAGE_KEY, merged);
+          let importedTabCount = 0;
+          if (Array.isArray(parsed.customTabs) && parsed.customTabs.length > 0) {
+            const cleanImportedTabs = sanitizeCustomTabList(parsed.customTabs, MAX_CUSTOM_TABS);
+            importedTabCount = cleanImportedTabs.length;
+            const mergedTabs = sanitizeCustomTabList(
+              [...cleanImportedTabs, ...state.customTabs],
+              MAX_CUSTOM_TABS
+            );
+            state.customTabs = mergedTabs;
+            persistCustomTabs();
+            populateSelectors();
+          }
           state.calendarSelectedDay = null;
           const latestDayKey = getSessionDayKey(merged[0]);
           if (latestDayKey) {
@@ -4164,8 +4477,9 @@ function initApp() {
           }
           await loadAndRenderHistory();
           const stats = computeHistoryStats(merged);
+          const tabSuffix = importedTabCount > 0 ? `・カスタムTAB ${importedTabCount}件` : "";
           showNotice(
-            `${parsed.items.length}件の練習データを読み込みました（合計 ${merged.length}件・${stats.practicedDays}日分の記録）。`
+            `${parsed.items.length}件の練習データを読み込みました（合計 ${merged.length}件・${stats.practicedDays}日分${tabSuffix}）。`
           );
         } catch {
           showNotice("JSON ファイルの読み込みに失敗しました。");

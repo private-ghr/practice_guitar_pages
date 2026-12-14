@@ -2,6 +2,7 @@ import { CHORDS } from "./music.js";
 
 const GUITAR_MIDI_MIN = 40; // E2 (~82.41 Hz)
 const GUITAR_MIDI_MAX = 76; // E5 (~659.25 Hz)
+const PITCH_CLASS_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /**
  * Compute RMS amplitude of an audio frame, ignoring non-finite samples.
@@ -125,16 +126,27 @@ export function createOnsetDetector({
 
 /**
  * Extract an L2-normalized 12-bin pitch-class chroma vector (0=C .. 11=B)
- * using a multi-octave Hann-windowed Goertzel filterbank across guitar range MIDI 40–76.
+ * using a multi-octave Hann-windowed Goertzel filterbank across guitar range MIDI 40–76
+ * (optionally extensible via `minMidi`/`maxMidi` for high-fret TAB targets).
  * @param {Float32Array|number[]} samples
  * @param {number} sampleRate
+ * @param {{minMidi?: number, maxMidi?: number}} [options]
  * @returns {Float32Array}
  */
-export function extractChroma(samples, sampleRate) {
+export function extractChroma(
+  samples,
+  sampleRate,
+  { minMidi = GUITAR_MIDI_MIN, maxMidi = GUITAR_MIDI_MAX } = {}
+) {
   const chroma = new Float32Array(12);
   if (!samples || samples.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
     return chroma;
   }
+
+  const startMidi = Number.isFinite(minMidi) ? Math.max(24, Math.floor(minMidi)) : GUITAR_MIDI_MIN;
+  const endMidi = Number.isFinite(maxMidi)
+    ? Math.min(96, Math.max(startMidi, Math.ceil(maxMidi)))
+    : GUITAR_MIDI_MAX;
 
   const n = samples.length;
   const windowed = new Float32Array(n);
@@ -154,7 +166,7 @@ export function extractChroma(samples, sampleRate) {
   }
 
   const nyquist = sampleRate * 0.5;
-  for (let midi = GUITAR_MIDI_MIN; midi <= GUITAR_MIDI_MAX; midi += 1) {
+  for (let midi = startMidi; midi <= endMidi; midi += 1) {
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
     if (freq >= nyquist) {
       continue;
@@ -267,6 +279,99 @@ export function matchTargetChord(chroma, targetChordName) {
     status,
     bestChord,
     targetScore,
+    bestScore,
+  };
+}
+
+/**
+ * Match a 12-bin chroma vector against a normalized pitch-class template built from target MIDI notes.
+ * Used for polyphonic TAB targets (multi-string stacked chords and double-stops).
+ * @param {Float32Array|number[]} chroma
+ * @param {number[]} targetMidis
+ * @returns {{status: "OK"|"CLOSE"|"WRONG", detectedLabel: string, targetScore: number, bestChord: string, bestScore: number}}
+ */
+export function matchTargetNotes(chroma, targetMidis) {
+  if (!chroma || chroma.length < 12 || !Array.isArray(targetMidis) || targetMidis.length === 0) {
+    return { status: "WRONG", detectedLabel: "", targetScore: 0, bestChord: "", bestScore: 0 };
+  }
+
+  let chromaNormSq = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const v = Number.isFinite(chroma[i]) ? chroma[i] : 0;
+    chromaNormSq += v * v;
+  }
+  if (chromaNormSq <= 1e-12) {
+    return { status: "WRONG", detectedLabel: "", targetScore: 0, bestChord: "", bestScore: 0 };
+  }
+
+  const template = new Float32Array(12);
+  const targetPcs = [];
+  const seenPcs = new Set();
+  for (const rawMidi of targetMidis) {
+    if (!Number.isFinite(rawMidi)) continue;
+    const pc = ((Math.round(rawMidi) % 12) + 12) % 12;
+    if (!seenPcs.has(pc)) {
+      seenPcs.add(pc);
+      targetPcs.push(pc);
+    }
+    template[pc] = 1;
+  }
+  if (targetPcs.length === 0) {
+    return { status: "WRONG", detectedLabel: "", targetScore: 0, bestChord: "", bestScore: 0 };
+  }
+
+  const targetScore = cosineSimilarity(chroma, template);
+
+  let bestChord = "";
+  let bestScore = 0;
+  for (const [name, chord] of Object.entries(CHORDS)) {
+    const score = cosineSimilarity(chroma, chord.chroma);
+    if (score > bestScore) {
+      bestScore = score;
+      bestChord = name;
+    }
+  }
+
+  const ranked = [];
+  for (let pc = 0; pc < 12; pc += 1) {
+    const val = Number.isFinite(chroma[pc]) ? chroma[pc] : 0;
+    ranked.push({ pc, val });
+  }
+  ranked.sort((a, b) => b.val - a.val);
+
+  let allDyadPcsDominant = false;
+  if (targetPcs.length === 2) {
+    const top2 = new Set([ranked[0].pc, ranked[1].pc]);
+    allDyadPcsDominant =
+      top2.has(targetPcs[0]) &&
+      top2.has(targetPcs[1]) &&
+      ranked[1].val >= 0.3;
+  }
+
+  let status = "WRONG";
+  if (targetScore >= 0.74 || (allDyadPcsDominant && targetScore >= 0.68)) {
+    status = "OK";
+  } else if (targetScore >= 0.58) {
+    status = "CLOSE";
+  }
+
+  let detectedLabel = "";
+  if (targetPcs.length >= 3 && bestChord && bestScore >= 0.72) {
+    detectedLabel = bestChord;
+  } else {
+    const topPeak = ranked[0]?.val ?? 0;
+    const activeNames = ranked
+      .slice(0, Math.min(3, Math.max(2, targetPcs.length)))
+      .filter((entry) => entry.val >= Math.max(0.25, topPeak * 0.45))
+      .map((entry) => PITCH_CLASS_NAMES[entry.pc]);
+    detectedLabel = activeNames.length > 0 ? activeNames.join("+") : bestChord || "";
+  }
+
+  return {
+    status,
+    detectedLabel,
+    targetScore,
+    bestChord,
     bestScore,
   };
 }

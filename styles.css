@@ -2475,6 +2475,52 @@ body {
   padding: 7px 10px;
 }
 
+/* 6-Line Guitar TAB Staff & Custom ASCII TAB Editor */
+.tab-staff-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.72);
+  padding: 8px 10px;
+}
+
+.tab-staff-container {
+  min-width: 440px;
+}
+
+.tab-staff-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.custom-tab-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tab-ascii-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  resize: vertical;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.tab-ascii-textarea:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
 .cal-filter-bar {
   display: flex;
   align-items: center;

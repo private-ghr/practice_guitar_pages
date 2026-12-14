@@ -6,13 +6,14 @@
  * - Chromatic & Nursery TAB modes (waits for each target single note pitch)
  */
 
-import { extractChroma, matchTargetChord } from "./dsp.js";
+import { extractChroma, matchTargetChord, matchTargetNotes } from "./dsp.js";
 import {
   STRUM_PATTERNS,
   buildChromaticTargets,
   buildTabTargets,
   findStrumPattern,
 } from "./music.js";
+import { buildTabTargetsFromSong, findTabSong, tabNotesToMidis } from "./tab-sheet.js";
 import { detectPitchYin, frequencyToNoteInfo } from "./tuner.js";
 
 const CHORD_HOLD_MS = 110;
@@ -59,6 +60,7 @@ export function buildWaitTargets({
   chromaticPatternId = "asc-6to1",
   chromaticStartFret = 1,
   tabSongId = "twinkle",
+  tabSong = null,
 } = {}) {
   const infinite = loops === "infinite";
   const loopCount = infinite ? 1 : Math.max(1, Math.min(8, Math.floor(Number(loops) || 1)));
@@ -152,11 +154,16 @@ export function buildWaitTargets({
   }
 
   if (practiceMode === "tab") {
-    const raw = buildTabTargets({
-      songId: tabSongId,
-      bpm: 60,
-      loops: loopCount,
-    });
+    const resolvedSong =
+      tabSong && Array.isArray(tabSong.bars) ? tabSong : findTabSong(tabSongId);
+    const raw =
+      resolvedSong && Array.isArray(resolvedSong.bars)
+        ? buildTabTargetsFromSong(resolvedSong, 60, loopCount)
+        : buildTabTargets({
+            songId: tabSongId,
+            bpm: 60,
+            loops: loopCount,
+          });
     return raw.map((t, index) => ({
       index,
       barIndex: t.barIndex,
@@ -165,6 +172,7 @@ export function buildWaitTargets({
       direction: null,
       chord: t.chord,
       label: t.chord,
+      notes: t.notes ?? [[t.stringNumber, t.fret]],
       strumIndexInBar: 1,
       totalStrumsInBar: 1,
       targetFreqHz: t.targetFreqHz,
@@ -175,6 +183,73 @@ export function buildWaitTargets({
   }
 
   return [];
+}
+
+function getTargetMidiSet(target) {
+  if (!target) {
+    return null;
+  }
+  if (Array.isArray(target.notes) && target.notes.length > 0) {
+    const midis = tabNotesToMidis(target.notes);
+    if (midis.length > 0) {
+      return midis.sort((x, y) => x - y);
+    }
+  }
+  if (target.targetMidi !== null && Number.isFinite(target.targetMidi)) {
+    return [Math.round(target.targetMidi)];
+  }
+  return null;
+}
+
+/**
+ * Evaluate mono audio against a simultaneous multi-note TAB target (stacked chord or double-stop).
+ * Uses polyphonic chroma template matching with an optional YIN fallback for 2-note double-stops.
+ * @param {Float32Array|number[]} samples
+ * @param {number} sampleRate
+ * @param {Array<[number, number]>} targetNotes
+ * @param {{ minRms?: number, toleranceCents?: number }} [options]
+ * @returns {{ status: "OK"|"CLOSE"|"WRONG", detectedLabel: string, targetScore: number }}
+ */
+export function evaluateMultiNoteTarget(
+  samples,
+  sampleRate,
+  targetNotes,
+  { minRms = 0.006, toleranceCents = 55 } = {}
+) {
+  const targetMidis = tabNotesToMidis(targetNotes);
+  if (targetMidis.length === 0 || !samples || samples.length === 0) {
+    return { status: "WRONG", detectedLabel: "音程不明", targetScore: 0 };
+  }
+
+  const maxMidi = Math.max(76, ...targetMidis);
+  const chroma = extractChroma(samples, sampleRate, { maxMidi });
+  const match = matchTargetNotes(chroma, targetMidis);
+
+  let status = match.status;
+  let detectedLabel = match.detectedLabel || match.bestChord || "不明";
+
+  // Optional YIN fallback for 2-note double-stops when chroma alone is inconclusive
+  if (status === "WRONG" && targetMidis.length === 2) {
+    const pitch = detectPitchYin(samples, sampleRate, { minRms });
+    if (pitch) {
+      const noteInfo = frequencyToNoteInfo(pitch.frequency, 440, false);
+      for (const midi of targetMidis) {
+        const freqHz = 440 * Math.pow(2, (midi - 69) / 12);
+        const centsDiff = Math.abs(1200 * Math.log2(pitch.frequency / freqHz));
+        if (centsDiff <= toleranceCents) {
+          status = "CLOSE";
+          detectedLabel = noteInfo ? noteInfo.noteName : `${Math.round(pitch.frequency)}Hz`;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    status,
+    detectedLabel,
+    targetScore: match.targetScore,
+  };
 }
 
 function isSameTarget(a, b) {
@@ -191,11 +266,17 @@ function isSameTarget(a, b) {
     return true;
   }
   if (a.kind === "note") {
-    return (
-      a.targetMidi !== null &&
-      b.targetMidi !== null &&
-      Math.round(a.targetMidi) === Math.round(b.targetMidi)
-    );
+    const midisA = getTargetMidiSet(a);
+    const midisB = getTargetMidiSet(b);
+    if (!midisA || !midisB || midisA.length !== midisB.length) {
+      return false;
+    }
+    for (let i = 0; i < midisA.length; i += 1) {
+      if (midisA[i] !== midisB[i]) {
+        return false;
+      }
+    }
+    return true;
   }
   return a.chord === b.chord;
 }
@@ -403,6 +484,45 @@ export function createWaitModeController({
       if (!samples || samples.length < 2048 || safeRms < activeNoiseGate) {
         matchStartMs = null;
         return { event: "waiting", target, detectedLabel: null, guidance: null };
+      }
+
+      if (target.kind === "note" && Array.isArray(target.notes) && target.notes.length > 1) {
+        const minRms = Math.min(0.008, Math.max(0.003, activeNoiseGate * 0.35));
+        const multiMatch = evaluateMultiNoteTarget(samples, sampleRate, target.notes, {
+          minRms,
+          toleranceCents: noteToleranceCents,
+        });
+        const matched = isEasy
+          ? multiMatch.status === "OK" || multiMatch.status === "CLOSE"
+          : multiMatch.status === "OK";
+
+        if (matched) {
+          if (matchStartMs === null) {
+            matchStartMs = nowMs;
+          }
+          const clearedLabel = multiMatch.detectedLabel || target.label;
+          if (nowMs - matchStartMs >= CHORD_HOLD_MS) {
+            return {
+              ...advanceToNext("CLEARED", nowMs, clearedLabel),
+              detectedLabel: clearedLabel,
+            };
+          }
+          return {
+            event: "matching",
+            target,
+            detectedLabel: clearedLabel,
+            guidance: `いい音です！「${target.label}」をキープ...`,
+          };
+        }
+
+        matchStartMs = null;
+        const detectedLabel = multiMatch.detectedLabel || "不明";
+        return {
+          event: "mismatch",
+          target,
+          detectedLabel,
+          guidance: `いま検出: ${detectedLabel}（目標: ${target.label} — 複数弦を同時に鳴らしましょう）`,
+        };
       }
 
       if (target.kind === "note" && Number.isFinite(target.targetFreqHz)) {

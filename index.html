@@ -18,7 +18,7 @@
           <div class="brand-mark" aria-hidden="true">♪</div>
           <div>
             <h1 class="brand-title">ギター練習スタジオ</h1>
-            <p class="brand-sub">コード・ストローク・クロマチック・童謡TAB練習</p>
+            <p class="brand-sub">コード・ストローク・クロマチック・6弦TAB譜面練習</p>
           </div>
         </div>
         <div class="header-actions">
@@ -119,7 +119,7 @@
             role="tab"
             aria-selected="false"
           >
-            童謡TAB（単音）
+            TAB譜面
           </button>
         </div>
 
@@ -162,8 +162,19 @@
           </div>
 
           <div class="control-group control-group--wide" id="tab-song-group" hidden>
-            <label class="control-label" for="tab-song-select">童謡TAB（パブリックドメイン）</label>
-            <select id="tab-song-select" class="input-select"></select>
+            <label class="control-label" for="tab-song-select">TAB譜面（アルペジオ・童謡・カスタム）</label>
+            <div class="inline-row">
+              <select id="tab-song-select" class="input-select"></select>
+              <button
+                type="button"
+                id="toggle-tab-editor-btn"
+                class="btn btn-secondary"
+                aria-expanded="false"
+                aria-controls="custom-tab-editor"
+              >
+                カスタムTAB
+              </button>
+            </div>
           </div>
 
           <div class="control-group">
@@ -253,6 +264,52 @@
           <div class="chord-palette-wrap">
             <span class="control-label">16コードパレット（タップして追加）</span>
             <div id="chord-palette" class="chord-palette"></div>
+          </div>
+        </div>
+
+        <!-- Inline Custom ASCII TAB Editor -->
+        <div id="custom-tab-editor" class="custom-editor" hidden>
+          <div class="custom-editor__header">
+            <div class="custom-editor__name-wrap">
+              <label class="control-label" for="custom-tab-name">カスタムTAB名</label>
+              <input
+                type="text"
+                id="custom-tab-name"
+                class="input-text"
+                maxlength="40"
+                placeholder="例: Cメジャー アルペジオ練習"
+              />
+            </div>
+            <div class="custom-editor__actions">
+              <button type="button" id="custom-tab-sample-btn" class="btn btn-sm btn-ghost">
+                サンプル読込
+              </button>
+              <button type="button" id="custom-tab-copy-btn" class="btn btn-sm btn-ghost">
+                今の曲を貼付欄へコピー
+              </button>
+              <button type="button" id="custom-tab-delete-btn" class="btn btn-sm btn-ghost" hidden>
+                このTABを削除
+              </button>
+              <button type="button" id="custom-tab-save-btn" class="btn btn-sm btn-primary">
+                保存して使う
+              </button>
+            </div>
+          </div>
+
+          <div class="custom-tab-input-wrap">
+            <label class="control-label" for="custom-tab-textarea">
+              6行の ASCII TAB（上から 1弦 e 〜 6弦 E / <code>|</code> で小節区切り）
+            </label>
+            <textarea
+              id="custom-tab-textarea"
+              class="input-textarea tab-ascii-textarea"
+              rows="7"
+              spellcheck="false"
+              placeholder="e|------0-------|------3-------|&#10;B|----1---1-----|----0---0-----|&#10;G|--0-------0---|--0-------0---|&#10;D|------------2-|------------0-|&#10;A|3-------------|--------------|&#10;E|--------------|3-------------|"
+            ></textarea>
+            <p id="custom-tab-status" class="helper-text">
+              ネットや練習メモの6行TABを貼り付けて「保存して使う」を押すと、そのまま6弦譜面＆待ってあげるモードで練習できます。
+            </p>
           </div>
         </div>
       </section>
@@ -349,13 +406,16 @@
             <div id="progression-strip" class="progression-strip"></div>
           </div>
 
-          <!-- 8-Slot Strumming Timeline -->
-          <div class="timeline-card" aria-label="ストロークタイムライン">
+          <!-- 8-Slot Strumming Timeline / 6-Line TAB Staff -->
+          <div class="timeline-card" aria-label="演奏タイムラインおよびTAB譜面">
             <div class="timeline-header">
               <span id="timeline-pattern-name" class="timeline-pattern-name"></span>
               <span id="timeline-bpm-badge" class="timeline-bpm-badge">60 BPM</span>
             </div>
-            <div class="timeline-track">
+            <div id="tab-staff-wrap" class="tab-staff-wrap" hidden>
+              <div id="tab-staff-container" class="tab-staff-container"></div>
+            </div>
+            <div id="timeline-track" class="timeline-track">
               <div id="timeline-playhead" class="timeline-playhead" aria-hidden="true"></div>
               <div id="timeline-slots" class="timeline-slots"></div>
             </div>

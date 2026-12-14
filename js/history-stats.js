@@ -284,18 +284,23 @@ export function computeHistoryStats(items, now = new Date()) {
 }
 
 /**
- * Build a portable JSON export payload for practice history.
+ * Build a portable JSON export payload for practice history (and optional custom TABs).
  * @param {Array<object>} items
  * @param {Date} [now=new Date()]
+ * @param {{ customTabs?: Array<object> }} [extra]
  */
-export function buildHistoryExportPayload(items, now = new Date()) {
+export function buildHistoryExportPayload(items, now = new Date(), extra = {}) {
   const normalizedItems = Array.isArray(items) ? items : [];
-  return {
+  const payload = {
     version: 1,
     exportedAt: now.toISOString(),
     summary: computeHistoryStats(normalizedItems, now),
     items: normalizedItems,
   };
+  if (Array.isArray(extra?.customTabs) && extra.customTabs.length > 0) {
+    payload.customTabs = extra.customTabs;
+  }
+  return payload;
 }
 
 function sanitizePlainObject(obj) {
@@ -346,9 +351,10 @@ export function parseImportedHistory(rawText, maxItems = 300) {
       if (items.length >= maxItems) break;
     }
   }
-  if (items.length === 0) {
+  const customTabs = Array.isArray(parsed?.customTabs) ? parsed.customTabs : [];
+  if (items.length === 0 && customTabs.length === 0) {
     return { ok: false, items: [], error: "有効な練習履歴レコードが含まれていません" };
   }
 
-  return { ok: true, items };
+  return { ok: true, items, customTabs };
 }
