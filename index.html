@@ -18,7 +18,7 @@
           <div class="brand-mark" aria-hidden="true">♪</div>
           <div>
             <h1 class="brand-title">ギター練習スタジオ</h1>
-            <p class="brand-sub">コード・ストローク・クロマチック・6弦TAB譜面練習</p>
+            <p class="brand-sub">コード・ストローク・クロマチック・ペンタトニック・6弦TAB譜面練習</p>
           </div>
         </div>
         <div class="header-actions">
@@ -115,6 +115,15 @@
           <button
             type="button"
             class="practice-mode-tab"
+            data-practice-mode="pentatonic"
+            role="tab"
+            aria-selected="false"
+          >
+            ペンタトニック
+          </button>
+          <button
+            type="button"
+            class="practice-mode-tab"
             data-practice-mode="tab"
             role="tab"
             aria-selected="false"
@@ -158,6 +167,14 @@
                 <option value="3">3F〜6F</option>
                 <option value="5">5F〜8F</option>
               </select>
+            </div>
+          </div>
+
+          <div class="control-group control-group--wide" id="pentatonic-controls-group" hidden>
+            <label class="control-label" for="pentatonic-key-select">ペンタトニックスケール（キー＆メニュー）</label>
+            <div class="inline-row">
+              <select id="pentatonic-key-select" class="input-select" aria-label="ペンタトニックのキー"></select>
+              <select id="pentatonic-pattern-select" class="input-select" aria-label="ペンタトニックの練習パターン"></select>
             </div>
           </div>
 

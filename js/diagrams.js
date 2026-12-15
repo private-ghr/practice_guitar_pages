@@ -444,3 +444,167 @@ export function renderTabNotesDiagram(container, notes = []) {
 
   container.appendChild(svg);
 }
+
+/**
+ * Render a full 6-string Pentatonic Box 1 fretboard diagram.
+ * Root notes are highlighted in amber ("R"), scale notes in blue, and the active note in bright cyan.
+ * @param {HTMLElement} container
+ * @param {Array<{ stringNumber: number, fret: number, isRoot: boolean, degree?: string }>} boxNotes
+ * @param {[number, number]|null} [activeNote=null]
+ */
+export function renderPentatonicBoxDiagram(container, boxNotes = [], activeNote = null) {
+  clearElement(container);
+  if (!Array.isArray(boxNotes) || boxNotes.length === 0) {
+    return;
+  }
+
+  const fretted = boxNotes.map((n) => n.fret).filter((f) => Number.isInteger(f) && f >= 1);
+  const hasOpen = boxNotes.some((n) => n.fret === 0);
+  const baseFret = hasOpen ? 1 : fretted.length > 0 ? Math.min(...fretted) : 1;
+  const maxFret = fretted.length > 0 ? Math.max(...fretted) : baseFret + 3;
+  const numFrets = Math.max(4, maxFret - baseFret + 1);
+
+  const width = 186;
+  const topY = 40;
+  const fretGap = 32;
+  const leftX = 36;
+  const stringGap = 22;
+  const rightX = leftX + stringGap * 5;
+  const bottomY = topY + fretGap * numFrets;
+  const height = bottomY + 30;
+
+  const svg = createSvgElement("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    role: "img",
+    "aria-label": `ペンタトニック指板ボックス図（${hasOpen ? "開放〜" : `${baseFret}F〜`}${maxFret}F）`,
+  });
+
+  // Frets
+  for (let f = 0; f <= numFrets; f += 1) {
+    const y = topY + f * fretGap;
+    const isNut = f === 0 && baseFret === 1;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: leftX,
+        y1: y,
+        x2: rightX,
+        y2: y,
+        stroke: isNut ? "#f8fafc" : "#475569",
+        "stroke-width": isNut ? 5 : 1.8,
+        "stroke-linecap": "round",
+      })
+    );
+  }
+
+  // Strings (6th on left -> 1st on right)
+  for (let s = 0; s < 6; s += 1) {
+    const x = leftX + s * stringGap;
+    svg.appendChild(
+      createSvgElement("line", {
+        x1: x,
+        y1: topY,
+        x2: x,
+        y2: bottomY,
+        stroke: "#94a3b8",
+        "stroke-width": 2.4 - s * 0.25,
+      })
+    );
+    const strNum = createSvgElement("text", {
+      x,
+      y: bottomY + 19,
+      fill: "#64748b",
+      "font-size": 11,
+      "font-weight": 700,
+      "text-anchor": "middle",
+    });
+    strNum.textContent = String(6 - s);
+    svg.appendChild(strNum);
+  }
+
+  // Fret number label on left
+  if (baseFret > 1) {
+    const fretText = createSvgElement("text", {
+      x: leftX - 8,
+      y: topY + fretGap * 0.65,
+      fill: "#f59e0b",
+      "font-size": 12,
+      "font-weight": 800,
+      "text-anchor": "end",
+    });
+    fretText.textContent = `${baseFret}fr`;
+    svg.appendChild(fretText);
+  }
+
+  const activeStr = Array.isArray(activeNote) ? activeNote[0] : null;
+  const activeFret = Array.isArray(activeNote) ? activeNote[1] : null;
+
+  for (const note of boxNotes) {
+    if (!note || !Number.isInteger(note.stringNumber) || !Number.isInteger(note.fret)) continue;
+    const x = leftX + (6 - note.stringNumber) * stringGap;
+    const isActive = note.stringNumber === activeStr && note.fret === activeFret;
+
+    if (note.fret === 0) {
+      svg.appendChild(
+        createSvgElement("circle", {
+          cx: x,
+          cy: 20,
+          r: isActive ? 8.5 : 6.5,
+          fill: isActive ? "#38bdf8" : note.isRoot ? "rgba(245, 158, 11, 0.28)" : "none",
+          stroke: isActive ? "#f8fafc" : note.isRoot ? "#f59e0b" : "#34d399",
+          "stroke-width": isActive ? 2.4 : 2.1,
+        })
+      );
+      if (note.isRoot) {
+        const rTxt = createSvgElement("text", {
+          x,
+          y: 23.5,
+          fill: isActive ? "#06131f" : "#fde68a",
+          "font-size": 9,
+          "font-weight": 900,
+          "text-anchor": "middle",
+        });
+        rTxt.textContent = "R";
+        svg.appendChild(rTxt);
+      }
+      continue;
+    }
+
+    const relFret = clamp(note.fret - baseFret + 1, 1, numFrets);
+    const cy = topY + (relFret - 0.5) * fretGap;
+
+    if (isActive) {
+      svg.appendChild(
+        createSvgElement("circle", {
+          cx: x,
+          cy,
+          r: 13,
+          fill: "rgba(56, 189, 248, 0.28)",
+        })
+      );
+    }
+
+    svg.appendChild(
+      createSvgElement("circle", {
+        cx: x,
+        cy,
+        r: isActive ? 10 : 8.5,
+        fill: isActive ? "#38bdf8" : note.isRoot ? "#f59e0b" : "#1e3a5f",
+        stroke: isActive ? "#f8fafc" : note.isRoot ? "#fef3c7" : "#38bdf8",
+        "stroke-width": isActive ? 2 : 1.5,
+      })
+    );
+
+    const txt = createSvgElement("text", {
+      x,
+      y: cy + 3.5,
+      fill: isActive || note.isRoot ? "#06131f" : "#e2e8f0",
+      "font-size": 9.5,
+      "font-weight": 900,
+      "text-anchor": "middle",
+    });
+    txt.textContent = note.isRoot ? "R" : String(note.fret);
+    svg.appendChild(txt);
+  }
+
+  container.appendChild(svg);
+}

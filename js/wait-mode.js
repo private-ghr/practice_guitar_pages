@@ -14,6 +14,7 @@ import {
   findStrumPattern,
 } from "./music.js";
 import { buildTabTargetsFromSong, findTabSong, tabNotesToMidis } from "./tab-sheet.js";
+import { buildPentatonicSong } from "./pentatonic.js";
 import { detectPitchYin, frequencyToNoteInfo } from "./tuner.js";
 
 const CHORD_HOLD_MS = 110;
@@ -59,6 +60,8 @@ export function buildWaitTargets({
   waitStyle = "step",
   chromaticPatternId = "asc-6to1",
   chromaticStartFret = 1,
+  pentatonicKeyId = "am",
+  pentatonicPatternId = "asc-desc",
   tabSongId = "twinkle",
   tabSong = null,
 } = {}) {
@@ -144,6 +147,30 @@ export function buildWaitTargets({
       direction: null,
       chord: t.chord,
       label: t.chord,
+      strumIndexInBar: 1,
+      totalStrumsInBar: 1,
+      targetFreqHz: t.targetFreqHz,
+      targetMidi: t.targetMidi,
+      stringNumber: t.stringNumber,
+      fret: t.fret,
+    }));
+  }
+
+  if (practiceMode === "pentatonic") {
+    const resolvedSong =
+      tabSong && Array.isArray(tabSong.bars)
+        ? tabSong
+        : buildPentatonicSong(pentatonicKeyId, pentatonicPatternId);
+    const raw = buildTabTargetsFromSong(resolvedSong, 60, loopCount);
+    return raw.map((t, index) => ({
+      index,
+      barIndex: t.barIndex,
+      slotInBar: t.slotInBar,
+      kind: "note",
+      direction: null,
+      chord: t.chord,
+      label: t.chord,
+      notes: t.notes ?? [[t.stringNumber, t.fret]],
       strumIndexInBar: 1,
       totalStrumsInBar: 1,
       targetFreqHz: t.targetFreqHz,

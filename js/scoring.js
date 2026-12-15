@@ -293,7 +293,9 @@ export function evaluateSession(
   { mode = "chord" } = {}
 ) {
   const safeMode =
-    mode === "stroke" || mode === "chromatic" || mode === "tab" ? mode : "chord";
+    mode === "stroke" || mode === "chromatic" || mode === "pentatonic" || mode === "tab"
+      ? mode
+      : "chord";
   const safeTargets = Array.isArray(targets) ? targets : [];
   const safeStrums = Array.isArray(detectedStrums) ? detectedStrums : [];
 
@@ -366,7 +368,7 @@ export function evaluateSession(
     const chordStatus =
       safeMode === "stroke"
         ? "OK"
-        : safeMode === "chromatic" || safeMode === "tab"
+        : safeMode === "chromatic" || safeMode === "pentatonic" || safeMode === "tab"
           ? strum.chordStatus === "OK" || strum.chordStatus === "CLOSE" || strum.chordStatus === "WRONG"
             ? strum.chordStatus
             : "WRONG"
@@ -504,10 +506,14 @@ export function generateBuiltInCoach(scorecard, { mode = "chord" } = {}) {
         tips.push("右手のストロークタイミングが安定しています！空振りのときも同じ速さで腕を振り続けるのがポイントです。");
       }
     }
-  } else if (safeMode === "chromatic" || safeMode === "tab") {
+  } else if (safeMode === "chromatic" || safeMode === "pentatonic" || safeMode === "tab") {
     if (scorecard.chordScore !== null && scorecard.chordScore < 80) {
       tips.push(
         `音程の一致度は ${scorecard.chordScore}% でした。フレットの金属線のすぐ左側を押さえ、開放弦（0F）では他の指が触れないよう意識するときれいに鳴ります。`
+      );
+    } else if (safeMode === "pentatonic") {
+      tips.push(
+        "ペンタトニックの各音が正確に鳴っています！ルート音（R）の位置を意識しながらBPMを少しずつ上げてみましょう。"
       );
     } else {
       tips.push("各音のピッチが正確に鳴っています！次の音へ移るときもリズムを一定に保てています。");

@@ -53,8 +53,15 @@ import { matchTargetNotes, rmsToDbfs, rmsToMeterPercent } from "./dsp.js";
 import {
   renderChromaticDiagram,
   renderFretDiagram,
+  renderPentatonicBoxDiagram,
   renderTabNotesDiagram,
 } from "./diagrams.js";
+import {
+  PENTATONIC_KEYS,
+  PENTATONIC_PATTERNS,
+  buildPentatonicSong,
+  findPentatonicPattern,
+} from "./pentatonic.js";
 import {
   buildTargetsForBarCount,
   buildSingleBarTargets,
@@ -154,6 +161,8 @@ function initApp() {
     strokeBars: 4,
     chromaticPatternId: CHROMATIC_PATTERNS[0].id,
     chromaticStartFret: 1,
+    pentatonicKeyId: PENTATONIC_KEYS[0].id,
+    pentatonicPatternId: PENTATONIC_PATTERNS[0].id,
     tabSongId: ARPEGGIO_TAB_SONGS[0].id,
     customTabs: savedCustomTabs,
     tabStaffBarIndex: 0,
@@ -266,6 +275,9 @@ function initApp() {
     chromaticPatternGroup: document.getElementById("chromatic-pattern-group"),
     chromaticPatternSelect: document.getElementById("chromatic-pattern-select"),
     chromaticFretSelect: document.getElementById("chromatic-fret-select"),
+    pentatonicControlsGroup: document.getElementById("pentatonic-controls-group"),
+    pentatonicKeySelect: document.getElementById("pentatonic-key-select"),
+    pentatonicPatternSelect: document.getElementById("pentatonic-pattern-select"),
     tabSongGroup: document.getElementById("tab-song-group"),
     tabSongSelect: document.getElementById("tab-song-select"),
     toggleTabEditorBtn: document.getElementById("toggle-tab-editor-btn"),
@@ -868,6 +880,28 @@ function initApp() {
       dom.chromaticPatternSelect.value = state.chromaticPatternId;
     }
 
+    if (dom.pentatonicKeySelect) {
+      clearElement(dom.pentatonicKeySelect);
+      for (const key of PENTATONIC_KEYS) {
+        const opt = document.createElement("option");
+        opt.value = key.id;
+        opt.textContent = key.name;
+        dom.pentatonicKeySelect.appendChild(opt);
+      }
+      dom.pentatonicKeySelect.value = state.pentatonicKeyId;
+    }
+
+    if (dom.pentatonicPatternSelect) {
+      clearElement(dom.pentatonicPatternSelect);
+      for (const pat of PENTATONIC_PATTERNS) {
+        const opt = document.createElement("option");
+        opt.value = pat.id;
+        opt.textContent = pat.name;
+        dom.pentatonicPatternSelect.appendChild(opt);
+      }
+      dom.pentatonicPatternSelect.value = state.pentatonicPatternId;
+    }
+
     if (dom.tabSongSelect) {
       clearElement(dom.tabSongSelect);
 
@@ -1010,6 +1044,17 @@ function initApp() {
     dom.timelineBpmBadge.textContent = `${parsed} BPM`;
   }
 
+  function isSingleNoteStaffMode(mode) {
+    return mode === "chromatic" || mode === "pentatonic" || mode === "tab";
+  }
+
+  function getActiveTabOrPentatonicSong(mode = state.practiceMode) {
+    if (mode === "pentatonic") {
+      return buildPentatonicSong(state.pentatonicKeyId, state.pentatonicPatternId);
+    }
+    return findTabSong(state.tabSongId, state.customTabs);
+  }
+
   // Stage Rendering
   function getBarLabelsForCurrentMode() {
     if (state.practiceMode === "stroke") {
@@ -1022,8 +1067,8 @@ function initApp() {
         (b) => `${b.stringNumber}弦 ${state.chromaticStartFret}〜${state.chromaticStartFret + 3}F`
       );
     }
-    if (state.practiceMode === "tab") {
-      const song = findTabSong(state.tabSongId, state.customTabs);
+    if (state.practiceMode === "pentatonic" || state.practiceMode === "tab") {
+      const song = getActiveTabOrPentatonicSong(state.practiceMode);
       return song.bars.map((barNotes, idx) => {
         const chordLabel = song.barChords?.[idx];
         if (chordLabel) {
@@ -1066,7 +1111,7 @@ function initApp() {
 
   function renderTabStaffForState(barIndex = state.tabStaffBarIndex, { activeSlot = state.tabStaffActiveSlot, playheadRatio = null } = {}) {
     if (!dom.tabStaffWrap || !dom.tabStaffContainer || !dom.timelineTrack) return;
-    const useStaff = state.practiceMode === "tab" || state.practiceMode === "chromatic";
+    const useStaff = isSingleNoteStaffMode(state.practiceMode);
     dom.tabStaffWrap.hidden = !useStaff;
     dom.timelineTrack.hidden = useStaff;
     if (!useStaff) return;
@@ -1075,8 +1120,8 @@ function initApp() {
     state.tabStaffActiveSlot = activeSlot;
 
     const finite = state.loops !== "infinite";
-    if (state.practiceMode === "tab") {
-      const song = findTabSong(state.tabSongId, state.customTabs);
+    if (state.practiceMode === "tab" || state.practiceMode === "pentatonic") {
+      const song = getActiveTabOrPentatonicSong(state.practiceMode);
       const totalBars = finite ? song.bars.length * Number(state.loops) : Infinity;
       const curIdx = barIndex % song.bars.length;
       const nextIdx = (barIndex + 1) % song.bars.length;
@@ -1127,13 +1172,15 @@ function initApp() {
     const isChord = state.practiceMode === "chord";
     const isStroke = state.practiceMode === "stroke";
     const isChromatic = state.practiceMode === "chromatic";
+    const isPentatonic = state.practiceMode === "pentatonic";
     const isTab = state.practiceMode === "tab";
 
     if (dom.chordProgressionGroup) dom.chordProgressionGroup.hidden = !isChord;
     if (dom.strokeBarsGroup) dom.strokeBarsGroup.hidden = !isStroke;
     if (dom.chromaticPatternGroup) dom.chromaticPatternGroup.hidden = !isChromatic;
+    if (dom.pentatonicControlsGroup) dom.pentatonicControlsGroup.hidden = !isPentatonic;
     if (dom.tabSongGroup) dom.tabSongGroup.hidden = !isTab;
-    if (dom.patternSelectGroup) dom.patternSelectGroup.hidden = isChromatic || isTab;
+    if (dom.patternSelectGroup) dom.patternSelectGroup.hidden = isChromatic || isPentatonic || isTab;
     if (!isChord && dom.customEditor) {
       dom.customEditor.hidden = true;
       dom.toggleEditorBtn.setAttribute("aria-expanded", "false");
@@ -1186,8 +1233,8 @@ function initApp() {
       return;
     }
 
-    if (state.practiceMode === "tab") {
-      const song = findTabSong(state.tabSongId, state.customTabs);
+    if (state.practiceMode === "pentatonic" || state.practiceMode === "tab") {
+      const song = getActiveTabOrPentatonicSong(state.practiceMode);
       dom.timelinePatternName.textContent = `${song.name}（6弦TAB譜面）`;
       renderTabStaffForState(barIndex, { activeSlot: null, playheadRatio: null });
       return;
@@ -1234,13 +1281,13 @@ function initApp() {
       badge.textContent = "";
       badge.className = "slot-badge";
     }
-    if (state.practiceMode === "tab" || state.practiceMode === "chromatic") {
+    if (isSingleNoteStaffMode(state.practiceMode)) {
       renderTabStaffForState(state.tabStaffBarIndex, { activeSlot: state.tabStaffActiveSlot });
     }
   }
 
   function setTimelineSlotBadge(slotInBar, grade) {
-    if (state.practiceMode === "tab" || state.practiceMode === "chromatic") {
+    if (isSingleNoteStaffMode(state.practiceMode)) {
       state.tabStaffSlotGrades.set(slotInBar, grade);
       renderTabStaffForState(state.tabStaffBarIndex, { activeSlot: state.tabStaffActiveSlot });
       return;
@@ -1311,6 +1358,30 @@ function initApp() {
       clearElement(dom.nextChordDiagram);
       dom.afterNextChordName.textContent = hasAfter
         ? `${afterBarDef.stringNumber}弦`
+        : "—";
+      renderProgressionStrip(barIndex);
+      return;
+    }
+
+    if (state.practiceMode === "pentatonic") {
+      const song = getActiveTabOrPentatonicSong("pentatonic");
+      const pat = findPentatonicPattern(state.pentatonicPatternId);
+      const curIdx = barIndex % song.bars.length;
+      const nextIdx = (barIndex + 1) % song.bars.length;
+      const afterIdx = (barIndex + 2) % song.bars.length;
+      const hasNext = !finite || barIndex + 1 < totalBars;
+      const hasAfter = !finite || barIndex + 2 < totalBars;
+      const curSlots = normalizeBarSlots(song.bars[curIdx]);
+      const firstNote = curSlots.find(Boolean)?.[0] ?? null;
+
+      dom.currentChordName.textContent = `${song.keyLabel} ペンタ`;
+      dom.currentChordHint.textContent = `${song.barChords?.[curIdx] || ""} — ${pat.description}`;
+      renderPentatonicBoxDiagram(dom.currentChordDiagram, song.boxNotes, firstNote);
+
+      dom.nextChordName.textContent = hasNext ? song.barChords?.[nextIdx] || `${nextIdx + 1}小節` : "END";
+      clearElement(dom.nextChordDiagram);
+      dom.afterNextChordName.textContent = hasAfter
+        ? song.barChords?.[afterIdx] || `${afterIdx + 1}小節`
         : "—";
       renderProgressionStrip(barIndex);
       return;
@@ -1433,6 +1504,8 @@ function initApp() {
     if (dom.strokeBarsSelect) dom.strokeBarsSelect.disabled = disabled;
     if (dom.chromaticPatternSelect) dom.chromaticPatternSelect.disabled = disabled;
     if (dom.chromaticFretSelect) dom.chromaticFretSelect.disabled = disabled;
+    if (dom.pentatonicKeySelect) dom.pentatonicKeySelect.disabled = disabled;
+    if (dom.pentatonicPatternSelect) dom.pentatonicPatternSelect.disabled = disabled;
     if (dom.tabSongSelect) dom.tabSongSelect.disabled = disabled;
     if (dom.toggleTabEditorBtn) dom.toggleTabEditorBtn.disabled = disabled;
     dom.bpmSlider.disabled = disabled;
@@ -1536,7 +1609,7 @@ function initApp() {
       setTimelineSlotBadge(sameBarClearedSlot, "PERFECT");
     }
 
-    if (run.practiceMode === "tab" || run.practiceMode === "chromatic") {
+    if (isSingleNoteStaffMode(run.practiceMode)) {
       renderTabStaffForState(target.barIndex, {
         activeSlot: target.slotInBar,
         playheadRatio: null,
@@ -1563,13 +1636,20 @@ function initApp() {
           target.fret === 0
             ? `${target.stringNumber}弦の開放弦（0フレット）を鳴らすと自動で次へ進みます`
             : `${target.stringNumber}弦 ${target.fret}フレットを鳴らすと自動で次へ進みます`;
-        const baseFret = target.fret > 4 ? target.fret - 1 : 1;
-        renderChromaticDiagram(
-          dom.currentChordDiagram,
-          target.stringNumber,
-          baseFret,
-          target.fret >= 1 ? [target.fret] : []
-        );
+        if (run.practiceMode === "pentatonic" && run.tabSong?.boxNotes) {
+          renderPentatonicBoxDiagram(dom.currentChordDiagram, run.tabSong.boxNotes, [
+            target.stringNumber,
+            target.fret,
+          ]);
+        } else {
+          const baseFret = target.fret > 4 ? target.fret - 1 : 1;
+          renderChromaticDiagram(
+            dom.currentChordDiagram,
+            target.stringNumber,
+            baseFret,
+            target.fret >= 1 ? [target.fret] : []
+          );
+        }
       }
     } else if (target.kind === "strum") {
       const arrow = target.direction === "U" ? "↑ アップ" : "↓ ダウン";
@@ -1667,10 +1747,7 @@ function initApp() {
   }
 
   function handleChromaticFrame({ samples, sampleRate }) {
-    if (
-      !state.running ||
-      (state.run?.practiceMode !== "chromatic" && state.run?.practiceMode !== "tab")
-    ) {
+    if (!state.running || !isSingleNoteStaffMode(state.run?.practiceMode)) {
       return;
     }
     chromaticSampleRate = sampleRate || 48000;
@@ -1695,8 +1772,8 @@ function initApp() {
         totalBars
       );
     }
-    if (run.practiceMode === "tab") {
-      const song = run.tabSong || findTabSong(run.tabSongId, state.customTabs);
+    if (run.practiceMode === "tab" || run.practiceMode === "pentatonic") {
+      const song = run.tabSong || getActiveTabOrPentatonicSong(run.practiceMode);
       return buildTabBarTargetsFromSong(song, run.bpm, barIndex, totalBars);
     }
     return buildSingleBarTargets(run.chords, run.patternId, run.bpm, barIndex, totalBars);
@@ -1770,7 +1847,7 @@ function initApp() {
     let resolvedTargetLabel =
       bestMatch?.target?.chord || strum.targetChord || run.chords[run.currentBarIndex % run.chords.length];
 
-    if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
+    if (isSingleNoteStaffMode(run.practiceMode)) {
       const targetNotes = bestMatch?.target?.notes;
       const isMultiNoteTarget = Array.isArray(targetNotes) && targetNotes.length > 1;
       const targetFreq = bestMatch?.target?.targetFreqHz ?? null;
@@ -1877,7 +1954,7 @@ function initApp() {
       return;
     }
 
-    if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
+    if (isSingleNoteStaffMode(run.practiceMode)) {
       if (resolvedChordStatus === "OK") {
         setLiveFeedback("ok", timingLabel, `${resolvedTargetLabel} 正確な音程です！`);
       } else if (resolvedChordStatus === "CLOSE") {
@@ -1924,7 +2001,7 @@ function initApp() {
         const pct = ratio * 100;
         const currentSlot = clamp(Math.floor(elapsedInBarMs / run.slotMs), 0, 7);
 
-        if (run.practiceMode === "tab" || run.practiceMode === "chromatic") {
+        if (isSingleNoteStaffMode(run.practiceMode)) {
           if (barIndex === run.currentBarIndex) {
             if (state.tabStaffActiveSlot !== currentSlot) {
               renderTabStaffForState(barIndex, { activeSlot: currentSlot, playheadRatio: ratio });
@@ -2026,7 +2103,10 @@ function initApp() {
       const barDurationMs = 8 * slotMs;
       const chromaticPat =
         CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
-      const tabSong = findTabSong(state.tabSongId, state.customTabs);
+      const tabSong =
+        state.practiceMode === "pentatonic"
+          ? buildPentatonicSong(state.pentatonicKeyId, state.pentatonicPatternId)
+          : findTabSong(state.tabSongId, state.customTabs);
 
       const run = {
         practiceMode: state.practiceMode,
@@ -2036,7 +2116,7 @@ function initApp() {
             : `${state.practiceMode}:${
                 state.practiceMode === "chromatic"
                   ? state.chromaticPatternId
-                  : state.practiceMode === "tab"
+                  : state.practiceMode === "tab" || state.practiceMode === "pentatonic"
                     ? tabSong.id
                     : state.patternId
               }`,
@@ -2045,12 +2125,14 @@ function initApp() {
             ? `ストローク集中（${(findStrumPattern(state.patternId) ?? STRUM_PATTERNS[0]).name}）`
             : state.practiceMode === "chromatic"
               ? `${chromaticPat.name} (${state.chromaticStartFret}F〜)`
-              : state.practiceMode === "tab"
+              : state.practiceMode === "tab" || state.practiceMode === "pentatonic"
                 ? tabSong.name
                 : state.progressionName,
         chords: [...modeBars],
         chromaticPatternId: state.chromaticPatternId,
         chromaticStartFret: state.chromaticStartFret,
+        pentatonicKeyId: state.pentatonicKeyId,
+        pentatonicPatternId: state.pentatonicPatternId,
         tabSongId: tabSong.id,
         tabSong,
         bpm: state.bpm,
@@ -2083,6 +2165,8 @@ function initApp() {
           waitStyle: state.waitModeStyle,
           chromaticPatternId: run.chromaticPatternId,
           chromaticStartFret: run.chromaticStartFret,
+          pentatonicKeyId: run.pentatonicKeyId,
+          pentatonicPatternId: run.pentatonicPatternId,
           tabSongId: run.tabSongId,
           tabSong: run.tabSong,
         });
@@ -2130,7 +2214,7 @@ function initApp() {
         startPracticeRecording();
       }
 
-      if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
+      if (isSingleNoteStaffMode(run.practiceMode)) {
         chromaticRing.fill(0);
         chromaticRingFilled = 0;
         engine.setFrameListener(handleChromaticFrame);
@@ -2148,7 +2232,7 @@ function initApp() {
       dom.countInFirstChord.textContent =
         run.practiceMode === "stroke"
           ? `パターン: ${(findStrumPattern(run.patternId) ?? STRUM_PATTERNS[0]).label}`
-          : run.practiceMode === "chromatic"
+          : run.practiceMode === "chromatic" || run.practiceMode === "pentatonic"
             ? `最初のポジション: ${run.chords[0]}`
             : `最初のコード: ${run.chords[0]}`;
       dom.countInOverlay.hidden = false;
@@ -2183,7 +2267,7 @@ function initApp() {
 
           if (beatIndex === 0 || barIndex !== run.currentBarIndex) {
             run.currentBarIndex = barIndex;
-            if (run.practiceMode === "chromatic" || run.practiceMode === "tab") {
+            if (isSingleNoteStaffMode(run.practiceMode)) {
               renderTimelineGrid(barIndex);
             }
             clearTimelineSlotBadges();
@@ -2279,9 +2363,11 @@ function initApp() {
     const modeTitle =
       run.practiceMode === "chromatic"
         ? "クロマチック"
-        : run.practiceMode === "tab"
-          ? "童謡TAB（単音）"
-          : pattern.name;
+        : run.practiceMode === "pentatonic"
+          ? "ペンタトニック"
+          : run.practiceMode === "tab"
+            ? "TAB譜面"
+            : pattern.name;
 
     state.lastScorecard = scorecard;
     dom.scorecardSection.hidden = false;
@@ -3877,7 +3963,13 @@ function initApp() {
       tab.addEventListener("click", () => {
         if (state.running || state.starting) return;
         const mode = tab.dataset.practiceMode;
-        if (mode === "chord" || mode === "stroke" || mode === "chromatic" || mode === "tab") {
+        if (
+          mode === "chord" ||
+          mode === "stroke" ||
+          mode === "chromatic" ||
+          mode === "pentatonic" ||
+          mode === "tab"
+        ) {
           state.practiceMode = mode;
           syncPracticeModeUI();
         }
@@ -3904,6 +3996,22 @@ function initApp() {
       dom.chromaticFretSelect.addEventListener("change", () => {
         const fret = Number(dom.chromaticFretSelect.value);
         state.chromaticStartFret = Number.isFinite(fret) ? clamp(fret, 1, 12) : 1;
+        renderTimelineGrid(0);
+        updateChordStageForBar(0);
+      });
+    }
+
+    if (dom.pentatonicKeySelect) {
+      dom.pentatonicKeySelect.addEventListener("change", () => {
+        state.pentatonicKeyId = dom.pentatonicKeySelect.value;
+        renderTimelineGrid(0);
+        updateChordStageForBar(0);
+      });
+    }
+
+    if (dom.pentatonicPatternSelect) {
+      dom.pentatonicPatternSelect.addEventListener("change", () => {
+        state.pentatonicPatternId = dom.pentatonicPatternSelect.value;
         renderTimelineGrid(0);
         updateChordStageForBar(0);
       });
