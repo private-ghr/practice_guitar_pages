@@ -465,6 +465,33 @@ export function evaluateSession(
 }
 
 /**
+ * Return the lowest-scoring bar summary (tie-broken by missCount desc, then barIndex asc).
+ * Returns null if bars is empty or every bar achieved a perfect 100 score.
+ * @param {Array<{barIndex: number, chord: string, score: number, missCount?: number}>} bars
+ */
+export function findWeakestBar(bars) {
+  if (!Array.isArray(bars) || bars.length === 0) {
+    return null;
+  }
+  let weakest = null;
+  for (const bar of bars) {
+    if (!bar || !Number.isFinite(bar.score)) continue;
+    if (bar.score >= 100 && (bar.missCount ?? 0) === 0) continue;
+    if (
+      !weakest ||
+      bar.score < weakest.score ||
+      (bar.score === weakest.score && (bar.missCount ?? 0) > (weakest.missCount ?? 0)) ||
+      (bar.score === weakest.score &&
+        (bar.missCount ?? 0) === (weakest.missCount ?? 0) &&
+        bar.barIndex < weakest.barIndex)
+    ) {
+      weakest = bar;
+    }
+  }
+  return weakest;
+}
+
+/**
  * Generate immediate beginner-friendly Japanese coaching tips from a SessionScorecard.
  * @param {ReturnType<typeof evaluateSession>} scorecard
  * @param {{mode?: "chord"|"stroke"|"chromatic"}} [options]

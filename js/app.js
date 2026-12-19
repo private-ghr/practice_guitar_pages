@@ -16,6 +16,7 @@ import {
   computeTimingWindows,
   gradeTiming,
   evaluateSession,
+  findWeakestBar,
   generateBuiltInCoach,
 } from "./scoring.js";
 import { GuitarAudioEngine } from "./audio-engine.js";
@@ -203,6 +204,7 @@ function initApp() {
     agyRequestSeq: 0,
     lastSessionPayload: null,
     lastScorecard: null,
+    lastWeakRetry: null,
 
     // Active run state
     running: false,
@@ -2444,12 +2446,33 @@ function initApp() {
       dom.barHeatmap.appendChild(cell);
     }
 
-    // Weakest transition quick drill button
+    // Weakest spot one-click retry button ("あと1回だけここを練習")
+    const weakestBar = findWeakestBar(scorecard.bars);
+    const retryBpm = Math.max(40, state.bpm - 10);
     if (scorecard.weakestTransition) {
       const wt = scorecard.weakestTransition;
+      state.lastWeakRetry = {
+        kind: "transition",
+        from: wt.from,
+        to: wt.to,
+        bpm: retryBpm,
+        mode: run.practiceMode,
+      };
       dom.drillWeakestBtn.hidden = false;
-      dom.drillWeakestBtn.textContent = `苦手区間（${wt.from} → ${wt.to}）だけループ練習`;
+      dom.drillWeakestBtn.textContent = `あと1回だけここを練習（${wt.from} → ${wt.to}・BPM ${retryBpm}）`;
+    } else if (weakestBar) {
+      state.lastWeakRetry = {
+        kind: "bar",
+        barIndex: weakestBar.barIndex,
+        chord: weakestBar.chord,
+        bpm: retryBpm,
+        mode: run.practiceMode,
+        isWaitMode: false,
+      };
+      dom.drillWeakestBtn.hidden = false;
+      dom.drillWeakestBtn.textContent = `あと1回だけここを練習（${weakestBar.barIndex + 1}小節目 ${weakestBar.chord}・BPM ${retryBpm}）`;
     } else {
+      state.lastWeakRetry = null;
       dom.drillWeakestBtn.hidden = true;
     }
 
@@ -2633,7 +2656,22 @@ function initApp() {
       dom.barHeatmap.appendChild(cell);
     }
 
-    dom.drillWeakestBtn.hidden = true;
+    const weakestWaitBar = findWeakestBar(summary.bars);
+    if (weakestWaitBar) {
+      state.lastWeakRetry = {
+        kind: "bar",
+        barIndex: weakestWaitBar.barIndex,
+        chord: weakestWaitBar.chord,
+        bpm: state.bpm,
+        mode: run.practiceMode,
+        isWaitMode: true,
+      };
+      dom.drillWeakestBtn.hidden = false;
+      dom.drillWeakestBtn.textContent = `あと1回だけここを練習（${weakestWaitBar.barIndex + 1}小節目・待機モード）`;
+    } else {
+      state.lastWeakRetry = null;
+      dom.drillWeakestBtn.hidden = true;
+    }
 
     clearElement(dom.builtinCoachList);
     for (const tip of summary.advice) {
@@ -4461,21 +4499,34 @@ function initApp() {
     });
 
     dom.drillWeakestBtn.addEventListener("click", () => {
-      const wt = state.lastScorecard?.weakestTransition;
-      if (!wt || state.running || state.starting) return;
-      const drillBpm = Math.max(40, state.bpm - 10);
-      const drillName = `${wt.from} ↔ ${wt.to} 苦手特訓`;
-      loadProgressionIntoControls({
-        id: "custom",
-        name: drillName,
-        chords: [wt.from, wt.to],
-        bpm: drillBpm,
-        loops: "infinite",
-      });
-      showNotice(
-        `苦手区間「${wt.from} → ${wt.to}」を BPM ${drillBpm}・無限ループにセットしました。「演奏スタート」を押して集中練習しましょう！`
-      );
+      const retry = state.lastWeakRetry;
+      if (!retry || state.running || state.starting) return;
+
+      if (retry.kind === "transition") {
+        const drillName = `${retry.from} ↔ ${retry.to} 苦手特訓`;
+        loadProgressionIntoControls({
+          id: "custom",
+          name: drillName,
+          chords: [retry.from, retry.to],
+          bpm: retry.bpm,
+          loops: "infinite",
+        });
+        showNotice(
+          `あと1回だけ「${retry.from} → ${retry.to}」を BPM ${retry.bpm} で集中練習します！`
+        );
+      } else if (retry.isWaitMode) {
+        showNotice(
+          `あと1回だけ（${retry.barIndex + 1}小節目 ${retry.chord} を意識して）待機モードで再挑戦します！`
+        );
+      } else {
+        setBpm(retry.bpm);
+        showNotice(
+          `あと1回だけ（${retry.barIndex + 1}小節目 ${retry.chord} を意識して）BPM ${retry.bpm} で再挑戦します！`
+        );
+      }
+
       window.scrollTo({ top: 0, behavior: "smooth" });
+      startPracticeSession();
     });
 
     // Local agy Coach controls
