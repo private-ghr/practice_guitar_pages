@@ -157,7 +157,7 @@ function initApp() {
 
   const state = {
     // Practice configuration
-    practiceMode: "chord", // "chord" | "stroke" | "chromatic" | "tab"
+    practiceMode: "chromatic", // "chord" | "stroke" | "chromatic" | "pentatonic" | "tab"
     progressionId: initialPreset.id,
     progressionName: initialPreset.name,
     chords: [...initialPreset.chords],
@@ -5005,7 +5005,6 @@ function initApp() {
 
   // Initial bootstrap
   checkSecureContextAndMediaSupport();
-  populateSelectors();
   populateTunerPresets();
   loadDeviceLatencyForCurrentDevice();
   setBpm(state.bpm);
@@ -5015,9 +5014,7 @@ function initApp() {
   syncAutoRecordUI();
   syncFreeRecordingUI();
   syncFretboardVisibilityUI();
-  syncWaitModeUI();
-  renderTimelineGrid();
-  updateChordStageForBar(0);
+  syncPracticeModeUI();
   renderCustomSequenceChips();
   bindEvents();
 

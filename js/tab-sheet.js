@@ -730,14 +730,14 @@ export function renderTabStaffSvg(
   const smoothScroll = Number.isFinite(scrollOffsetRatio) && scrollOffsetRatio >= 0 && scrollOffsetRatio <= 1;
   const hasNext = Array.isArray(nextBarSlots);
   const hasFollowing = smoothScroll && Array.isArray(followingBarSlots);
-  const width = hasNext ? 760 : 460;
+  const width = 760;
   const height = 188;
   const topY = 44;
   const stringGap = 20;
   const bottomY = topY + stringGap * 5;
   const staffLeft = 58;
   const bar1Start = smoothScroll ? staffLeft + 24 : staffLeft + 18;
-  const bar1Width = smoothScroll ? TAB_STAFF_SCROLL_BAR_WIDTH : hasNext ? 350 : 374;
+  const bar1Width = smoothScroll ? TAB_STAFF_SCROLL_BAR_WIDTH : 350;
   const bar1End = bar1Start + bar1Width;
   const bar2Start = smoothScroll ? bar1End : bar1End + 16;
   const bar2Width = smoothScroll ? TAB_STAFF_SCROLL_BAR_WIDTH : 304;
@@ -786,7 +786,7 @@ export function renderTabStaffSvg(
       createSvgEl("line", {
         x1: staffLeft,
         y1: y,
-        x2: smoothScroll ? width - 8 : bar2End + 8,
+        x2: width - 8,
         y2: y,
         stroke: "rgba(148, 163, 184, 0.38)",
         "stroke-width": (1.0 + s * 0.16).toFixed(2),

@@ -87,10 +87,10 @@
         <div class="practice-mode-bar" role="tablist" aria-label="練習モード">
           <button
             type="button"
-            class="practice-mode-tab is-active"
+            class="practice-mode-tab"
             data-practice-mode="chord"
             role="tab"
-            aria-selected="true"
+            aria-selected="false"
           >
             コード練習
           </button>
@@ -105,10 +105,10 @@
           </button>
           <button
             type="button"
-            class="practice-mode-tab"
+            class="practice-mode-tab is-active"
             data-practice-mode="chromatic"
             role="tab"
-            aria-selected="false"
+            aria-selected="true"
           >
             クロマチック練習
           </button>
@@ -133,7 +133,7 @@
         </div>
 
         <div class="control-grid">
-          <div class="control-group control-group--wide" id="chord-progression-group">
+          <div class="control-group control-group--wide" id="chord-progression-group" hidden>
             <label class="control-label" for="progression-select">コード進行</label>
             <div class="inline-row">
               <select id="progression-select" class="input-select"></select>
@@ -157,7 +157,7 @@
             </select>
           </div>
 
-          <div class="control-group control-group--wide" id="chromatic-pattern-group" hidden>
+          <div class="control-group control-group--wide" id="chromatic-pattern-group">
             <label class="control-label" for="chromatic-pattern-select">クロマチックメニュー</label>
             <div class="inline-row">
               <select id="chromatic-pattern-select" class="input-select"></select>
@@ -227,7 +227,7 @@
             </div>
           </div>
 
-          <div class="control-group control-group--wide" id="pattern-select-group">
+          <div class="control-group control-group--wide" id="pattern-select-group" hidden>
             <label class="control-label" for="pattern-select">ストロークパターン</label>
             <select id="pattern-select" class="input-select"></select>
           </div>
