@@ -44,6 +44,7 @@ import {
   buildTabBarTargetsFromSong,
   findTabSong,
   formatBarsToAsciiTab,
+  TAB_STAFF_SCROLL_BAR_WIDTH,
   normalizeBarSlots,
   parseAsciiTab,
   renderTabStaffSvg,
@@ -94,6 +95,7 @@ import {
 import {
   fetchHealth,
   fetchHistory,
+  fetchPrivateTabs,
   saveSession,
   askAgyCoach,
   createSessionId,
@@ -166,6 +168,7 @@ function initApp() {
     pentatonicPatternId: PENTATONIC_PATTERNS[0].id,
     tabSongId: ARPEGGIO_TAB_SONGS[0].id,
     customTabs: savedCustomTabs,
+    privateTabs: [],
     tabStaffBarIndex: 0,
     tabStaffActiveSlot: null,
     tabStaffSlotGrades: new Map(),
@@ -849,6 +852,22 @@ function initApp() {
     }
     dom.progressionSelect.appendChild(nurseryGroup);
 
+    const privateChordSongs = state.privateTabs.filter(
+      (s) => Array.isArray(s.chords) && s.chords.length > 0
+    );
+    if (privateChordSongs.length > 0) {
+      const privateGroup = document.createElement("optgroup");
+      privateGroup.label = "🔒 マイ曲（ローカル専用）";
+      for (const song of privateChordSongs) {
+        const opt = document.createElement("option");
+        opt.value = song.id;
+        const capoLabel = Number.isFinite(song.capo) && song.capo > 0 ? ` / Capo ${song.capo}F` : "";
+        opt.textContent = `${song.name || song.id}${capoLabel}`;
+        privateGroup.appendChild(opt);
+      }
+      dom.progressionSelect.appendChild(privateGroup);
+    }
+
     const customOpt = document.createElement("option");
     customOpt.value = "custom";
     customOpt.textContent = "カスタム進行";
@@ -939,7 +958,21 @@ function initApp() {
         dom.tabSongSelect.appendChild(customGroup);
       }
 
-      const resolved = findTabSong(state.tabSongId, state.customTabs);
+      const privateTabSongs = getPrivateTabSongs();
+      if (privateTabSongs.length > 0) {
+        const privateTabGroup = document.createElement("optgroup");
+        privateTabGroup.label = "🔒 マイTAB（ローカル専用）";
+        for (const song of privateTabSongs) {
+          const opt = document.createElement("option");
+          opt.value = song.id;
+          const capoLabel = Number.isFinite(song.capo) && song.capo > 0 ? ` / Capo ${song.capo}F` : "";
+          opt.textContent = `🔒 ${song.name || song.id}${capoLabel}`;
+          privateTabGroup.appendChild(opt);
+        }
+        dom.tabSongSelect.appendChild(privateTabGroup);
+      }
+
+      const resolved = resolveTabSong(state.tabSongId);
       state.tabSongId = resolved.id;
       dom.tabSongSelect.value = state.tabSongId;
       syncCustomTabDeleteButton();
@@ -1050,11 +1083,23 @@ function initApp() {
     return mode === "chromatic" || mode === "pentatonic" || mode === "tab";
   }
 
+  function getPrivateTabSongs() {
+    return state.privateTabs.filter((s) => Array.isArray(s.bars) && s.bars.length > 0);
+  }
+
+  function isPrivateTabSongSelected(songId = state.tabSongId) {
+    return getPrivateTabSongs().some((s) => s.id === songId);
+  }
+
+  function resolveTabSong(songId = state.tabSongId) {
+    return findTabSong(songId, [...getPrivateTabSongs(), ...state.customTabs]);
+  }
+
   function getActiveTabOrPentatonicSong(mode = state.practiceMode) {
     if (mode === "pentatonic") {
       return buildPentatonicSong(state.pentatonicKeyId, state.pentatonicPatternId);
     }
-    return findTabSong(state.tabSongId, state.customTabs);
+    return resolveTabSong(state.tabSongId);
   }
 
   // Stage Rendering
@@ -1090,9 +1135,17 @@ function initApp() {
   }
 
   function syncCustomTabDeleteButton() {
-    if (!dom.customTabDeleteBtn) return;
-    const isCustomSelected = state.customTabs.some((t) => t.id === state.tabSongId);
-    dom.customTabDeleteBtn.hidden = !isCustomSelected;
+    if (dom.customTabDeleteBtn) {
+      const isCustomSelected = state.customTabs.some((t) => t.id === state.tabSongId);
+      dom.customTabDeleteBtn.hidden = !isCustomSelected;
+    }
+    if (dom.customTabCopyBtn) {
+      const isPrivateSelected = isPrivateTabSongSelected(state.tabSongId);
+      dom.customTabCopyBtn.disabled = isPrivateSelected;
+      dom.customTabCopyBtn.title = isPrivateSelected
+        ? "ローカル専用のマイTABは貼付欄へコピーできません"
+        : "";
+    }
   }
 
   function previewCustomTabDraft() {
@@ -1111,7 +1164,23 @@ function initApp() {
     }
   }
 
-  function renderTabStaffForState(barIndex = state.tabStaffBarIndex, { activeSlot = state.tabStaffActiveSlot, playheadRatio = null } = {}) {
+  function getActiveScrollOffsetRatio(barIndex = state.tabStaffBarIndex) {
+    const run = state.run;
+    if (!state.running || !run || run.waitMode || !isSingleNoteStaffMode(run.practiceMode)) {
+      return null;
+    }
+    if (run.sessionOriginPerfMs === null || run.barDurationMs <= 0) {
+      return null;
+    }
+    const elapsedMs = Math.max(0, performance.now() - run.sessionOriginPerfMs);
+    const elapsedInBarMs = elapsedMs - barIndex * run.barDurationMs;
+    return clamp(elapsedInBarMs / run.barDurationMs, 0, 1);
+  }
+
+  function renderTabStaffForState(
+    barIndex = state.tabStaffBarIndex,
+    { activeSlot = state.tabStaffActiveSlot, playheadRatio = null, scrollOffsetRatio = undefined } = {}
+  ) {
     if (!dom.tabStaffWrap || !dom.tabStaffContainer || !dom.timelineTrack) return;
     const useStaff = isSingleNoteStaffMode(state.practiceMode);
     dom.tabStaffWrap.hidden = !useStaff;
@@ -1120,6 +1189,8 @@ function initApp() {
 
     state.tabStaffBarIndex = barIndex;
     state.tabStaffActiveSlot = activeSlot;
+    const resolvedScrollOffsetRatio =
+      scrollOffsetRatio === undefined ? getActiveScrollOffsetRatio(barIndex) : scrollOffsetRatio;
 
     const finite = state.loops !== "infinite";
     if (state.practiceMode === "tab" || state.practiceMode === "pentatonic") {
@@ -1127,18 +1198,24 @@ function initApp() {
       const totalBars = finite ? song.bars.length * Number(state.loops) : Infinity;
       const curIdx = barIndex % song.bars.length;
       const nextIdx = (barIndex + 1) % song.bars.length;
+      const followIdx = (barIndex + 2) % song.bars.length;
       const hasNext = !finite || barIndex + 1 < totalBars;
+      const hasFollowing = !finite || barIndex + 2 < totalBars;
 
       renderTabStaffSvg(dom.tabStaffContainer, {
         currentBarSlots: normalizeBarSlots(song.bars[curIdx]),
         nextBarSlots: hasNext ? normalizeBarSlots(song.bars[nextIdx]) : null,
+        followingBarSlots: hasFollowing ? normalizeBarSlots(song.bars[followIdx]) : null,
         currentBarNumber: barIndex + 1,
         nextBarNumber: hasNext ? barIndex + 2 : null,
+        followingBarNumber: hasFollowing ? barIndex + 3 : null,
         currentChordLabel: song.barChords?.[curIdx] || "",
         nextChordLabel: hasNext ? song.barChords?.[nextIdx] || "" : "",
+        followingChordLabel: hasFollowing ? song.barChords?.[followIdx] || "" : "",
         activeSlot,
         slotGrades: state.tabStaffSlotGrades,
         playheadRatio,
+        scrollOffsetRatio: resolvedScrollOffsetRatio,
       });
       return;
     }
@@ -1147,21 +1224,29 @@ function initApp() {
       CHROMATIC_PATTERNS.find((p) => p.id === state.chromaticPatternId) ?? CHROMATIC_PATTERNS[0];
     const totalBars = finite ? pat.bars.length * Number(state.loops) : Infinity;
     const hasNext = !finite || barIndex + 1 < totalBars;
+    const hasFollowing = !finite || barIndex + 2 < totalBars;
     const curDef = pat.bars[barIndex % pat.bars.length];
     const nextDef = pat.bars[(barIndex + 1) % pat.bars.length];
+    const followDef = pat.bars[(barIndex + 2) % pat.bars.length];
 
     renderTabStaffSvg(dom.tabStaffContainer, {
       currentBarSlots: buildChromaticBarSlots(state.chromaticPatternId, state.chromaticStartFret, barIndex),
       nextBarSlots: hasNext
         ? buildChromaticBarSlots(state.chromaticPatternId, state.chromaticStartFret, barIndex + 1)
         : null,
+      followingBarSlots: hasFollowing
+        ? buildChromaticBarSlots(state.chromaticPatternId, state.chromaticStartFret, barIndex + 2)
+        : null,
       currentBarNumber: barIndex + 1,
       nextBarNumber: hasNext ? barIndex + 2 : null,
+      followingBarNumber: hasFollowing ? barIndex + 3 : null,
       currentChordLabel: `${curDef.stringNumber}弦`,
       nextChordLabel: hasNext ? `${nextDef.stringNumber}弦` : "",
+      followingChordLabel: hasFollowing ? `${followDef.stringNumber}弦` : "",
       activeSlot,
       slotGrades: state.tabStaffSlotGrades,
       playheadRatio,
+      scrollOffsetRatio: resolvedScrollOffsetRatio,
     });
   }
 
@@ -1390,7 +1475,7 @@ function initApp() {
     }
 
     if (state.practiceMode === "tab") {
-      const song = findTabSong(state.tabSongId, state.customTabs);
+      const song = resolveTabSong(state.tabSongId);
       const curIdx = barIndex % song.bars.length;
       const nextIdx = (barIndex + 1) % song.bars.length;
       const afterIdx = (barIndex + 2) % song.bars.length;
@@ -2006,18 +2091,21 @@ function initApp() {
         if (isSingleNoteStaffMode(run.practiceMode)) {
           if (barIndex === run.currentBarIndex) {
             if (state.tabStaffActiveSlot !== currentSlot) {
-              renderTabStaffForState(barIndex, { activeSlot: currentSlot, playheadRatio: ratio });
+              renderTabStaffForState(barIndex, {
+                activeSlot: currentSlot,
+                scrollOffsetRatio: ratio,
+              });
             } else {
-              const line = dom.tabStaffContainer?.querySelector(".tab-staff-playhead");
-              if (line) {
-                const hasNext = run.infiniteLoop || barIndex + 1 < run.totalBars;
-                const bar1Start = 76;
-                const bar1Width = hasNext ? 350 : 374;
-                const px = (bar1Start + ratio * (bar1Width - 16)).toFixed(1);
-                line.setAttribute("x1", px);
-                line.setAttribute("x2", px);
+              const track = dom.tabStaffContainer?.querySelector(".tab-staff-scroll-track");
+              if (track) {
+                const barWidth = Number(track.getAttribute("data-bar-width")) || TAB_STAFF_SCROLL_BAR_WIDTH;
+                const offsetX = (ratio * barWidth).toFixed(2);
+                track.setAttribute("transform", `translate(-${offsetX}, 0)`);
               } else {
-                renderTabStaffForState(barIndex, { activeSlot: currentSlot, playheadRatio: ratio });
+                renderTabStaffForState(barIndex, {
+                  activeSlot: currentSlot,
+                  scrollOffsetRatio: ratio,
+                });
               }
             }
           }
@@ -2108,7 +2196,7 @@ function initApp() {
       const tabSong =
         state.practiceMode === "pentatonic"
           ? buildPentatonicSong(state.pentatonicKeyId, state.pentatonicPatternId)
-          : findTabSong(state.tabSongId, state.customTabs);
+          : resolveTabSong(state.tabSongId);
 
       const run = {
         practiceMode: state.practiceMode,
@@ -2271,8 +2359,9 @@ function initApp() {
             run.currentBarIndex = barIndex;
             if (isSingleNoteStaffMode(run.practiceMode)) {
               renderTimelineGrid(barIndex);
+            } else {
+              clearTimelineSlotBadges();
             }
-            clearTimelineSlotBadges();
             updateChordStageForBar(barIndex);
           }
 
@@ -4058,7 +4147,7 @@ function initApp() {
     if (dom.tabSongSelect) {
       dom.tabSongSelect.addEventListener("change", () => {
         state.tabSongId = dom.tabSongSelect.value;
-        const song = findTabSong(state.tabSongId, state.customTabs);
+        const song = resolveTabSong(state.tabSongId);
         if (song && Number.isFinite(song.defaultBpm)) {
           setBpm(song.defaultBpm);
         }
@@ -4105,7 +4194,11 @@ function initApp() {
 
     if (dom.customTabCopyBtn && dom.customTabTextarea) {
       dom.customTabCopyBtn.addEventListener("click", () => {
-        const currentSong = findTabSong(state.tabSongId, state.customTabs);
+        if (isPrivateTabSongSelected(state.tabSongId)) {
+          showNotice("ローカル専用のマイTABは貼付欄へコピーできません。");
+          return;
+        }
+        const currentSong = resolveTabSong(state.tabSongId);
         if (dom.customTabName) {
           dom.customTabName.value = `${currentSong.name.slice(0, 32)}（編集）`;
         }
@@ -4171,14 +4264,23 @@ function initApp() {
         renderCustomSequenceChips();
         return;
       }
-      const preset = findChordPreset(val);
+      const preset =
+        findChordPreset(val) ??
+        state.privateTabs.find((s) => s.id === val && Array.isArray(s.chords) && s.chords.length > 0);
       if (preset) {
-        loadProgressionIntoControls({
-          id: preset.id,
-          name: preset.name,
-          chords: preset.chords,
-          bpm: preset.defaultBpm,
-        });
+        const validChords = preset.chords.filter((c) => Boolean(CHORDS[c]));
+        if (validChords.length > 0) {
+          loadProgressionIntoControls({
+            id: preset.id,
+            name: preset.name || preset.id,
+            chords: validChords,
+            bpm: preset.defaultBpm || state.bpm,
+          });
+          if (Number.isFinite(preset.capo) && preset.capo > 0) {
+            const keyInfo = preset.originalKey ? ` / 原曲キー ${preset.originalKey}` : "";
+            showNotice(`「${preset.name || preset.id}」を読み込みました（Capo ${preset.capo}F${keyInfo}）。`);
+          }
+        }
       }
     });
 
@@ -4919,8 +5021,17 @@ function initApp() {
   renderCustomSequenceChips();
   bindEvents();
 
+  async function loadPrivateTabs() {
+    const res = await fetchPrivateTabs();
+    if (res.ok && res.items.length > 0) {
+      state.privateTabs = res.items;
+      populateSelectors();
+    }
+  }
+
   // Async background initializations
   checkBackendHealth();
+  loadPrivateTabs();
   loadAndRenderHistory();
   loadAndRenderRecordings();
   refreshAudioDevices();

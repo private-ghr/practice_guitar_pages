@@ -328,3 +328,32 @@ export function mergeHistories(remoteItems = [], localItems = [], limit = 20) {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 20;
   return combined.slice(0, safeLimit);
 }
+
+/**
+ * Fetch local-only private TAB/chord songs from `/api/private-tabs`.
+ * Returns `{ ok: false, items: [] }` cleanly on static hosting (e.g., GitHub Pages) or offline.
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl=globalThis.fetch]
+ */
+export async function fetchPrivateTabs({ fetchImpl = globalThis.fetch } = {}) {
+  if (typeof fetchImpl !== "function") {
+    return { ok: false, items: [] };
+  }
+  try {
+    const resp = await fetchImpl("/api/private-tabs", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!resp.ok) {
+      return { ok: false, items: [] };
+    }
+    const data = await resp.json();
+    const items = Array.isArray(data?.items)
+      ? data.items.filter((x) => x && typeof x === "object" && typeof x.id === "string")
+      : [];
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: [] };
+  }
+}

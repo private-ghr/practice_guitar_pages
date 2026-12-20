@@ -704,36 +704,46 @@ function createSvgEl(tag, attrs = {}) {
  *   playheadRatio?: number|null,
  * }} options
  */
+export const TAB_STAFF_SCROLL_BAR_WIDTH = 340;
+
 export function renderTabStaffSvg(
   container,
   {
     currentBarSlots,
     nextBarSlots = null,
+    followingBarSlots = null,
     currentBarNumber = 1,
     nextBarNumber = null,
+    followingBarNumber = null,
     currentChordLabel = "",
     nextChordLabel = "",
+    followingChordLabel = "",
     activeSlot = null,
     slotGrades = null,
     playheadRatio = null,
+    scrollOffsetRatio = null,
   } = {}
 ) {
   if (!container) return;
   clearElement(container);
 
+  const smoothScroll = Number.isFinite(scrollOffsetRatio) && scrollOffsetRatio >= 0 && scrollOffsetRatio <= 1;
   const hasNext = Array.isArray(nextBarSlots);
+  const hasFollowing = smoothScroll && Array.isArray(followingBarSlots);
   const width = hasNext ? 760 : 460;
   const height = 188;
   const topY = 44;
   const stringGap = 20;
   const bottomY = topY + stringGap * 5;
   const staffLeft = 58;
-  const bar1Start = staffLeft + 18;
-  const bar1Width = hasNext ? 350 : 374;
+  const bar1Start = smoothScroll ? staffLeft + 24 : staffLeft + 18;
+  const bar1Width = smoothScroll ? TAB_STAFF_SCROLL_BAR_WIDTH : hasNext ? 350 : 374;
   const bar1End = bar1Start + bar1Width;
-  const bar2Start = bar1End + 16;
-  const bar2Width = 304;
+  const bar2Start = smoothScroll ? bar1End : bar1End + 16;
+  const bar2Width = smoothScroll ? TAB_STAFF_SCROLL_BAR_WIDTH : 304;
   const bar2End = hasNext ? bar2Start + bar2Width : bar1End;
+  const bar3Start = bar2End;
+  const bar3Width = TAB_STAFF_SCROLL_BAR_WIDTH;
 
   const svg = createSvgEl("svg", {
     viewBox: `0 0 ${width} ${height}`,
@@ -742,46 +752,7 @@ export function renderTabStaffSvg(
     "aria-label": `${currentBarNumber}小節目の6弦TAB譜面`,
   });
 
-  // Subtle background highlight for current bar
-  svg.appendChild(
-    createSvgEl("rect", {
-      x: bar1Start - 10,
-      y: topY - 12,
-      width: bar1Width + 16,
-      height: bottomY - topY + 24,
-      rx: 8,
-      fill: "rgba(56, 189, 248, 0.06)",
-    })
-  );
-
-  // Header labels (bar number + chord name)
-  const bar1Title = createSvgEl("text", {
-    x: bar1Start,
-    y: 22,
-    fill: "#7dd3fc",
-    "font-size": 12,
-    "font-weight": 800,
-  });
-  bar1Title.textContent = currentChordLabel
-    ? `${currentBarNumber}小節目（${currentChordLabel}）`
-    : `${currentBarNumber}小節目`;
-  svg.appendChild(bar1Title);
-
-  if (hasNext && nextBarNumber !== null) {
-    const bar2Title = createSvgEl("text", {
-      x: bar2Start,
-      y: 22,
-      fill: "#94a3b8",
-      "font-size": 11,
-      "font-weight": 700,
-    });
-    bar2Title.textContent = nextChordLabel
-      ? `次: ${nextBarNumber}小節目（${nextChordLabel}）`
-      : `次: ${nextBarNumber}小節目`;
-    svg.appendChild(bar2Title);
-  }
-
-  // Left vertical "TAB" clef letters
+  // Left vertical "TAB" clef letters (always fixed)
   ["T", "A", "B"].forEach((letter, idx) => {
     const txt = createSvgEl("text", {
       x: 16,
@@ -796,7 +767,7 @@ export function renderTabStaffSvg(
     svg.appendChild(txt);
   });
 
-  // 6 horizontal guitar strings (1st string e on top -> 6th string E on bottom)
+  // 6 horizontal guitar strings (always fixed)
   for (let s = 0; s < 6; s += 1) {
     const y = topY + s * stringGap;
     const lbl = createSvgEl("text", {
@@ -815,7 +786,7 @@ export function renderTabStaffSvg(
       createSvgEl("line", {
         x1: staffLeft,
         y1: y,
-        x2: bar2End + 8,
+        x2: smoothScroll ? width - 8 : bar2End + 8,
         y2: y,
         stroke: "rgba(148, 163, 184, 0.38)",
         "stroke-width": (1.0 + s * 0.16).toFixed(2),
@@ -823,10 +794,105 @@ export function renderTabStaffSvg(
     );
   }
 
-  // Vertical barlines
-  const barlines = hasNext ? [staffLeft, bar1End + 6, bar2End + 8] : [staffLeft, bar1End + 6];
+  // Left fixed nut/barline
+  svg.appendChild(
+    createSvgEl("line", {
+      x1: staffLeft,
+      y1: topY,
+      x2: staffLeft,
+      y2: bottomY,
+      stroke: "rgba(148, 163, 184, 0.65)",
+      "stroke-width": 2,
+    })
+  );
+
+  let targetParent = svg;
+  if (smoothScroll) {
+    const defs = createSvgEl("defs");
+    const clip = createSvgEl("clipPath", { id: "tab-staff-scroll-clip" });
+    clip.appendChild(
+      createSvgEl("rect", {
+        x: staffLeft,
+        y: 0,
+        width: width - staffLeft,
+        height,
+      })
+    );
+    defs.appendChild(clip);
+    svg.appendChild(defs);
+
+    const clipGroup = createSvgEl("g", { "clip-path": "url(#tab-staff-scroll-clip)" });
+    const track = createSvgEl("g", {
+      class: "tab-staff-scroll-track",
+      "data-bar-width": String(TAB_STAFF_SCROLL_BAR_WIDTH),
+      transform: `translate(${-(scrollOffsetRatio * TAB_STAFF_SCROLL_BAR_WIDTH).toFixed(2)}, 0)`,
+    });
+    clipGroup.appendChild(track);
+    svg.appendChild(clipGroup);
+    targetParent = track;
+  }
+
+  // Subtle background highlight for current bar
+  targetParent.appendChild(
+    createSvgEl("rect", {
+      x: bar1Start - (smoothScroll ? 0 : 10),
+      y: topY - 12,
+      width: bar1Width + (smoothScroll ? 0 : 16),
+      height: bottomY - topY + 24,
+      rx: 8,
+      fill: "rgba(56, 189, 248, 0.06)",
+    })
+  );
+
+  // Header labels (bar number + chord name)
+  const bar1Title = createSvgEl("text", {
+    x: bar1Start + (smoothScroll ? 6 : 0),
+    y: 22,
+    fill: "#7dd3fc",
+    "font-size": 12,
+    "font-weight": 800,
+  });
+  bar1Title.textContent = currentChordLabel
+    ? `${currentBarNumber}小節目（${currentChordLabel}）`
+    : `${currentBarNumber}小節目`;
+  targetParent.appendChild(bar1Title);
+
+  if (hasNext && nextBarNumber !== null) {
+    const bar2Title = createSvgEl("text", {
+      x: bar2Start + (smoothScroll ? 6 : 0),
+      y: 22,
+      fill: "#94a3b8",
+      "font-size": 11,
+      "font-weight": 700,
+    });
+    bar2Title.textContent = nextChordLabel
+      ? `次: ${nextBarNumber}小節目（${nextChordLabel}）`
+      : `次: ${nextBarNumber}小節目`;
+    targetParent.appendChild(bar2Title);
+  }
+
+  if (hasFollowing && followingBarNumber !== null) {
+    const bar3Title = createSvgEl("text", {
+      x: bar3Start + 6,
+      y: 22,
+      fill: "#64748b",
+      "font-size": 11,
+      "font-weight": 700,
+    });
+    bar3Title.textContent = followingChordLabel
+      ? `${followingBarNumber}小節目（${followingChordLabel}）`
+      : `${followingBarNumber}小節目`;
+    targetParent.appendChild(bar3Title);
+  }
+
+  // Vertical barlines (inside scrolling track when smoothScroll is active)
+  const barlines = smoothScroll
+    ? [bar1Start, bar1End, ...(hasNext ? [bar2End] : []), ...(hasFollowing ? [bar3Start + bar3Width] : [])]
+    : hasNext
+      ? [bar1End + 6, bar2End + 8]
+      : [bar1End + 6];
   for (const bx of barlines) {
-    svg.appendChild(
+    targetParent.appendChild(
       createSvgEl("line", {
         x1: bx,
         y1: topY,
@@ -838,8 +904,21 @@ export function renderTabStaffSvg(
     );
   }
 
-  // Playhead vertical cursor across bar 1
-  if (Number.isFinite(playheadRatio) && playheadRatio >= 0 && playheadRatio <= 1) {
+  // Playhead vertical cursor (fixed when scrolling smoothly, moving across bar 1 otherwise)
+  if (smoothScroll) {
+    svg.appendChild(
+      createSvgEl("line", {
+        x1: bar1Start,
+        y1: topY - 12,
+        x2: bar1Start,
+        y2: bottomY + 12,
+        stroke: "#f59e0b",
+        "stroke-width": 3,
+        "stroke-linecap": "round",
+        class: "tab-staff-playhead",
+      })
+    );
+  } else if (Number.isFinite(playheadRatio) && playheadRatio >= 0 && playheadRatio <= 1) {
     const px = bar1Start + playheadRatio * (bar1Width - 16);
     svg.appendChild(
       createSvgEl("line", {
@@ -861,7 +940,6 @@ export function renderTabStaffSvg(
     for (let slot = 0; slot < 8; slot += 1) {
       const cx = startX + stepX * (slot + 0.5);
 
-      // Sub-beat ruler along bottom
       const ruler = createSvgEl("text", {
         x: cx,
         y: bottomY + 24,
@@ -872,7 +950,7 @@ export function renderTabStaffSvg(
         "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
       });
       ruler.textContent = SLOT_LABELS[slot];
-      svg.appendChild(ruler);
+      targetParent.appendChild(ruler);
 
       const notes = normalizeSlotNotes(safeSlots[slot]);
       if (!notes) continue;
@@ -910,7 +988,7 @@ export function renderTabStaffSvg(
         const pillW = fretStr.length > 1 ? 26 : 22;
 
         if (isActive) {
-          svg.appendChild(
+          targetParent.appendChild(
             createSvgEl("rect", {
               x: cx - pillW / 2 - 3,
               y: cy - 12,
@@ -922,7 +1000,7 @@ export function renderTabStaffSvg(
           );
         }
 
-        svg.appendChild(
+        targetParent.appendChild(
           createSvgEl("rect", {
             x: cx - pillW / 2,
             y: cy - 9.5,
@@ -945,7 +1023,7 @@ export function renderTabStaffSvg(
           "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
         });
         numEl.textContent = fretStr;
-        svg.appendChild(numEl);
+        targetParent.appendChild(numEl);
       }
     }
   }
@@ -953,6 +1031,9 @@ export function renderTabStaffSvg(
   drawBarNotes(currentBarSlots, bar1Start, bar1Width, false);
   if (hasNext) {
     drawBarNotes(nextBarSlots, bar2Start, bar2Width, true);
+  }
+  if (hasFollowing) {
+    drawBarNotes(followingBarSlots, bar3Start, bar3Width, true);
   }
 
   container.appendChild(svg);
